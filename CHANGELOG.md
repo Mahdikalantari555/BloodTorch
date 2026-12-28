@@ -33,8 +33,8 @@ Initial BloodTorch release, derived from the bloodtensor prototype:
 - MIT + NO CLAUDE License (MITNC-1.0).
 - Public repository infrastructure: contribution guide, code of conduct,
   security policy, issue/PR templates, and hardware-report workflow.
-  (CI/benchmark workflow files are not in the repo yet: the GitHub app
-  lacks workflows permission, so CI does not run on GitHub.)
+  CI runs on Linux x86-64/ARM64 and macOS arm64; a manual benchmark
+  workflow produces hardware reports as artifacts.
 - Documentation for architecture, API, development, hardware testing,
   benchmarks, checkpoint format, releasing, and roadmap.
 - `scripts/test.sh` for check + release tests + build + smoke tests.

@@ -30,4 +30,4 @@ runs:
       shell: bash
       run: |
         blood --version
-        blood --version | grep -E '^blood 0\.0\.22( |$)'
+        blood --version | grep -E '^blood 0\.0\.25( |$)'

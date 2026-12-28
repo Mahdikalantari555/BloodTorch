@@ -2,6 +2,8 @@
 
 <p align="center"><img src="docs/assets/bloodtorch-mascot.png" alt="BloodTorch mascot: a blood drop holding up a torch flame" width="220"></p>
 
+<p align="center"><a href="https://github.com/Mahdikalantari555/BloodTorch/actions/workflows/ci.yml"><img src="https://github.com/Mahdikalantari555/BloodTorch/actions/workflows/ci.yml/badge.svg" alt="CI"></a></p>
+
 **A small, CPU-first tensor runtime with reverse-mode autograd, written
 entirely in [Blood](https://github.com/anomalyco/blood).**
 
