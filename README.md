@@ -5,6 +5,8 @@
 **A small, CPU-first tensor runtime with reverse-mode autograd, written
 entirely in [Blood](https://github.com/anomalyco/blood).**
 
+<p align="center"><img src="docs/assets/bloodtorch-transformer-demo.gif" alt="Tiny transformer LM training in BloodTorch: loss 4.646 to 0.000387 in 200 steps" width="720"></p>
+
 BloodTorch is for the regime where Python framework overhead is the product
 problem: tiny models, batch-1 online updates, recurrent/JEPA workloads,
 agent decode steps, fast startup, and a single small native binary. It is
