@@ -1,0 +1,188 @@
+# BloodTorch
+
+**A small, CPU-first tensor runtime with reverse-mode autograd, written
+entirely in [Blood](https://github.com/anomalyco/blood).**
+
+BloodTorch is for the regime where Python framework overhead is the product
+problem: tiny models, batch-1 online updates, recurrent/JEPA workloads,
+agent decode steps, fast startup, and a single small native binary. It is
+not a PyTorch replacement for large GEMMs, GPUs, pretrained checkpoints, or
+thousands of operators.
+
+> **Status: 0.1.0, pre-alpha.** The API can change. Blood itself is pinned
+> to **0.0.25** because Blood has no backward-compatibility guarantee before
+> 1.0. Licensed under **MIT + NO CLAUDE (MITNC-1.0)** — MIT-style rights
+> for everyone except the Excluded Parties named in `LICENSE`. It is
+> source-available, not OSI open source; read the license before reuse.
+
+## Why it exists
+
+PyTorch is excellent at large, batched, accelerated compute. BloodTorch
+explores the opposite corner:
+
+- no Python interpreter or dispatcher in the training loop;
+- an arena tape: tensors are integer ids, each op appends one node, and
+  backward walks the tape in reverse;
+- persistent parameters and optimizer state across steps, with activation
+  buffers recycled through a small pool;
+- capability-scoped Blood code: the package declares only
+  `[.Env, .Stdio, .Scheduler]` — no network and no filesystem access;
+- recurrent/JEPA centrepieces (fused minGRU, SIGReg, RMSNorm+matvec)
+  instead of a transformer-first design. There is deliberately no attention
+  op in 0.1.0.
+
+## Honest performance summary
+
+Measured on 2026-12-28 on a contended 4-vCPU AMD EPYC 9D25 VM against
+PyTorch 2.16.0+cpu, one thread unless noted. Full method, caveats, and raw
+context are in
+[`docs/benchmark-results/2026-12-28-amd-epyc-9d25.md`](docs/benchmark-results/2026-12-28-amd-epyc-9d25.md).
+
+| Metric | BloodTorch | PyTorch CPU | Reading |
+|---|---:|---:|---|
+| Tiny graph build + backward | **0.52 µs/graph** | 52.7 µs/graph | ~100× lower dispatch overhead |
+| Startup | **~1 ms** | 3.1–4.8 s `import torch` | native binary vs Python stack |
+| Binary / installed size | **576 KB** | ~858 MB package | different species |
+| RSS in the measured hello/matmul case | **11.3 MB** | 219.5 MB | ~19× less |
+| Matmul 256² | ~13 GFLOPS | ~71 GFLOPS | PyTorch/oneDNN ~5× faster |
+| Matvec 320² | 1.15 GMAC/s | 14.5 GMAC/s | PyTorch/oneDNN ~12.6× faster |
+| MLP train step | 5.6 ms | 1.45 ms | PyTorch ~3.8× faster |
+| Online d192 update | 0.60 ms | 0.26 ms | PyTorch ~2.3× faster |
+
+Both halves matter: BloodTorch wins overhead, startup, footprint, and
+capability scope; PyTorch currently wins raw compute kernels by roughly
+2–12× on the measured workloads. The next compute lever is packed
+microkernels, not pretending the gap is already closed.
+
+Since that report, register-blocked kernels landed: matmul is **1.5–1.8×**
+the plain ikj kernel across 64²–1024² on the reference VM (about
+47 GFLOPS at 256²/512² single-thread in the kernel lab), matvec is about
+**1.35×**, and transpose-free backward kernels cut MLP/minGRU/SIGReg step
+times by roughly **1.5–2.9×** in an interleaved old-vs-new round. A fresh
+head-to-head against PyTorch with the new kernels is still owed; the table
+above remains the last full comparison.
+
+## Quick start
+
+BloodTorch currently targets the platforms supported by Blood 0.0.25:
+macOS 15+ on Apple Silicon, Linux x86-64, and Linux arm64. Linux needs
+glibc 2.27+ and Clang 16+; macOS needs Xcode Command Line Tools.
+
+Install the pinned Blood toolchain with Blood's official installer:
+
+```sh
+curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.25/tools/install/install.sh
+sh install.sh --version 0.0.25
+export PATH="$HOME/.blood/bin:$PATH"
+blood --version
+```
+
+Then build, test, and run the deterministic example:
+
+```sh
+./scripts/test.sh
+./bloodtorch hello
+./bloodtorch example
+./bloodtorch bench-quick
+```
+
+Expected example shape (exact loss should be stable for the pinned
+toolchain and seeds):
+
+```text
+example,mlp,first_loss=1.748386,last_loss=0.017608,params=387
+```
+
+CLI output currently goes to stderr because the Blood standard library's
+simple line-output API is `Stdio.eprintln`; scripts in this repo capture it
+explicitly.
+
+## What is implemented
+
+- f32, contiguous, row-major CPU tensors addressed by `u64` ids on a `Tape`.
+- Reverse-mode autograd over an arena tape.
+- 18 tape ops: matmul, matvec, add, mul, add_bias, relu, gelu, silu,
+  sigmoid, softmax, rmsnorm, layernorm, embedding, cross_entropy, sum,
+  scale, transpose, fused minGRU, and fused RMSNorm+matvec.
+  (SIGReg is provided as a fused kernel/workspace API.)
+- Persistent `Module`: parameters, buffers, tape arena, and Adam state
+  survive across steps.
+- SGD, Adam, and AdamW with global-norm grad clipping (β₁=0.9,
+  β₂=0.999, ε=1e-8; learning rate per call).
+- BTNS1 checkpoints with magic, version, shapes, raw f32 bits, and CRC-32.
+  Loading validates before mutating parameters. The BTNS magic is retained
+  from the prototype for checkpoint compatibility.
+- 14 Blood tests, including numeric gradchecks, fused-vs-unfused gradient
+  agreement, persistent-module training, and checkpoint corruption
+  rejection.
+
+## What is not implemented
+
+- No GPU, distributed training, quantization, mixed precision, or
+  `torch.compile`-style graph compiler.
+- Broadcasting is 2D only; no views/aliasing (transpose copies),
+  sparse tensors, or dtype polymorphism. Transpose copies.
+- No attention/transformer op in 0.1.0.
+- Shape and index validation is intentionally thin in the prototype:
+  invalid shapes/indices can trap instead of returning a typed error.
+  Treat ids and shapes as a trusted, programmer-checked API for now.
+- Checkpoint tensor names are stored and count-checked, but loading is by
+  registration order and does not yet verify that names match.
+- No stable public API guarantee before 1.0.
+
+## Repository map
+
+```text
+src/kernels.blood       dense f32 kernels + SIGReg
+src/tensor.blood        Tape, Tensor, Node, ops, backward, SGD/Adam
+src/module.blood        persistent Module + BTNS1 checkpoints
+src/main.blood          CLI, deterministic example, benchmark harness
+src/*_tests.blood       Blood test suite (14 tests)
+scripts/test.sh         check + release tests + build + smoke tests
+scripts/bench.sh        standard hardware report (quick or full)
+docs/architecture.md    design and invariants
+docs/api.md             public API reference
+docs/development.md     contributing code, adding ops, gradchecks
+docs/hardware-testing.md  how to test/report on new hardware
+docs/benchmarks.md      benchmark method and interpretation
+docs/checkpoint-format.md BTNS1 byte layout
+examples/README.md      runnable example and code walkthrough
+```
+
+## Test on your hardware
+
+Public hardware reports are a first-class contribution. Run:
+
+```sh
+./scripts/bench.sh quick
+```
+
+It writes `benchmark-report.md` with OS, CPU, RAM, compiler versions,
+commit (when available), test/example smoke output, and benchmark lines.
+Review it for private hostnames or paths, then attach it to a
+**Hardware report** issue. See
+[`docs/hardware-testing.md`](docs/hardware-testing.md).
+
+## Contributing
+
+Start with [`CONTRIBUTING.md`](CONTRIBUTING.md) and
+[`docs/development.md`](docs/development.md). The house rule is simple:
+smallest complete change, reuse before writing, no abstraction nobody asked
+for — and never delete validation, error handling, security checks, or
+tests for non-trivial logic to make a diff smaller.
+
+## Roadmap
+
+See [`docs/roadmap.md`](docs/roadmap.md). Near-term priorities are public
+hardware coverage, packed GEMM/matvec microkernels, parallel backward,
+shape/error hardening, and a deliberate Blood toolchain upgrade path.
+
+## License
+
+**MIT + NO CLAUDE License (MITNC-1.0)**, SPDX `LicenseRef-MITNC-1.0` — see
+[`LICENSE`](LICENSE). MIT-style permission for everyone except the
+Excluded Parties defined there (Anthropic, its affiliates, personnel acting
+for it, and its AI systems/crawlers), with an express text-and-data-mining
+opt-out. This is a source-available license, not OSI-approved open source,
+and GitHub will display it as a custom license. Commercial use, forks, and
+resale are permitted for non-Excluded Parties.

@@ -1,0 +1,160 @@
+# blood run1 2026-12-28T05:31:27+00:00
+bench,matmul_64_ijk,0.5529,0.95 GFLOPS sink=256.557
+bench,matmul_64_ikj,0.0402,13.05 GFLOPS sink=256.557
+bench,matmul_64_blocked,0.4902,1.07 GFLOPS sink=256.557
+bench,matmul_128_ijk,6.0765,0.69 GFLOPS sink=0.000
+bench,matmul_128_ikj,0.2224,18.86 GFLOPS sink=0.000
+bench,matmul_128_blocked,4.0481,1.04 GFLOPS sink=0.000
+bench,matmul_256_ijk,50.0726,0.67 GFLOPS sink=7.053
+bench,matmul_256_ikj,2.0712,16.20 GFLOPS sink=7.053
+bench,matmul_256_blocked,30.1050,1.11 GFLOPS sink=7.053
+bench,matmul_512_ikj,32.6789,8.21 GFLOPS sink=0.000
+bench,matmul_512_blocked,303.2305,0.89 GFLOPS sink=0.000
+bench,matmul_256_par4,6.7359,4.98 GFLOPS sink=13.609
+bench,matmul_512_par4,29.3820,9.14 GFLOPS sink=0.000
+bench,matvec_192,0.0379,0.97 GMAC/s sink=1423.347
+bench,matvec_512,0.2523,1.04 GMAC/s sink=1778.958
+bench,matvec_1024,1.2297,0.85 GMAC/s sink=0.000
+bench,dispatch_tiny_graph,0.00052,ms/graph sink=100000.0
+bench,mlp_train_step_b16_128_256_256_10,6.5490,ms/step sink=6.76
+bench,mlp_train_step_module_b16,5.9551,ms/step sink=6.76
+bench,mingru_like_step_b16_d192,3.8120,ms/step sink=0.00
+bench,mingru_unfused_b16_d192,3.5135,ms/step sink=21474.46
+bench,mingru_fused_b16_d192,6.9163,ms/step sink=21474.46
+bench,sigreg_b64_k128_dirs64,6.8963,ms/loss+grad sink=285667.22
+bench,sigreg_fused_b64_k128_dirs64,2.3867,ms/loss+grad sink=285607.41
+bench,online_single_sample_d192,0.8190,ms/update sink=548.59
+bench,online_module_fused_d192,0.6197,ms/update sink=610.66
+bench,rmsnorm_matvec_unfused_d512,9.3966,ms/step sink=6627798.00
+bench,rmsnorm_matvec_fused_d512,2.3795,ms/step sink=6627798.00
+bench,jepa_predictor_b32_144_256_128,5.3917,ms/step sink=0.26
+bench,matvec_192,0.0399,0.92 GMAC/s sink=1423.347
+bench,matvec_320,0.0893,1.15 GMAC/s sink=1612.547
+bench,matvec_512,0.2077,1.26 GMAC/s sink=1778.958
+bench,matmul_1024_ikj,166.0074,12.94 GFLOPS sink=0.000
+bench,matmul_1024_par4,128.8414,16.67 GFLOPS sink=0.000
+bench,dispatch_tiny_graph,0.00059,ms/graph sink=100000.0
+bench,online_module_fused_d192,0.5891,ms/update sink=610.66
+== round 2  05:33:50 up 24 min,  0 user,  load average: 3.45, 2.54, 1.70
+bench,matvec_192,0.0139,2.66 GMAC/s sink=1423.347
+bench,matvec_320,0.0911,1.12 GMAC/s sink=1612.547
+bench,matvec_512,0.2925,0.90 GMAC/s sink=1778.958
+bench,matmul_1024_ikj,167.4595,12.82 GFLOPS sink=0.000
+bench,matmul_1024_par4,130.8651,16.41 GFLOPS sink=0.000
+bench,dispatch_tiny_graph,0.00052,ms/graph sink=100000.0
+bench,online_module_fused_d192,0.5983,ms/update sink=610.66
+bench,torch_matmul_256,0.5148,ms  samples=[0.5101, 0.5148, 0.5181, 0.5126, 0.5164]
+bench,torch_matvec_192,0.0033,ms  samples=[0.0034, 0.0033, 0.0033, 0.0033, 0.0033]
+bench,torch_matvec_320,0.0070,ms  samples=[0.0315, 0.0069, 0.0068, 0.0321, 0.007]
+bench,torch_dispatch_tiny_graph,0.0536,ms  samples=[0.0509, 0.0536, 0.0522, 0.0939, 0.054]
+bench,torch_mlp_train_step_b16,1.4527,ms  samples=[1.4493, 1.1556, 1.4527, 1.5124, 1.4655]
+bench,torch_mingru_b16_d192,0.4090,ms  samples=[0.409, 0.1482, 0.4108, 0.4299, 0.1533]
+bench,torch_online_single_d192,0.2231,ms  samples=[0.2749, 0.2169, 0.2736, 0.2231, 0.2217]
+== round 3  05:34:19 up 24 min,  0 user,  load average: 3.30, 2.58, 1.74
+bench,matvec_192,0.0395,0.93 GMAC/s sink=1423.347
+bench,matvec_320,0.0910,1.13 GMAC/s sink=1612.547
+bench,matvec_512,0.2020,1.30 GMAC/s sink=1778.958
+bench,matmul_1024_ikj,162.2407,13.24 GFLOPS sink=0.000
+bench,matmul_1024_par4,121.6335,17.66 GFLOPS sink=0.000
+bench,dispatch_tiny_graph,0.00051,ms/graph sink=100000.0
+bench,online_module_fused_d192,0.6009,ms/update sink=610.66
+bench,torch_matmul_256,0.4392,ms  samples=[0.4427, 0.4361, 0.4392, 0.4362, 5.2658]
+bench,torch_matvec_192,0.0033,ms  samples=[0.0276, 0.0034, 0.0033, 0.0032, 0.0032]
+bench,torch_matvec_320,0.0072,ms  samples=[0.0072, 0.0324, 0.007, 0.0071, 0.033]
+bench,torch_dispatch_tiny_graph,0.0527,ms  samples=[0.0527, 0.0524, 0.0526, 0.0544, 0.0543]
+bench,torch_mlp_train_step_b16,1.4871,ms  samples=[1.4852, 1.6129, 1.5354, 1.4134, 1.4871]
+bench,torch_mingru_b16_d192,0.4051,ms  samples=[0.4091, 0.1449, 0.41, 0.1481, 0.4051]
+bench,torch_online_single_d192,0.2916,ms  samples=[0.2916, 0.2809, 0.3107, 0.3096, 0.283]
+== round 4  05:34:43 up 24 min,  0 user,  load average: 3.20, 2.61, 1.78
+bench,matvec_192,0.0384,0.96 GMAC/s sink=1423.347
+bench,matvec_320,0.0889,1.15 GMAC/s sink=1612.547
+bench,matvec_512,0.2345,1.12 GMAC/s sink=1778.958
+bench,matmul_1024_ikj,160.1193,13.41 GFLOPS sink=0.000
+bench,matmul_1024_par4,123.7236,17.36 GFLOPS sink=0.000
+bench,dispatch_tiny_graph,0.00052,ms/graph sink=100000.0
+bench,online_module_fused_d192,0.5977,ms/update sink=610.66
+bench,torch_matmul_256,0.4413,ms  samples=[5.4271, 0.4413, 0.4402, 0.4386, 0.4456]
+bench,torch_matvec_192,0.0039,ms  samples=[0.0032, 0.0039, 0.0329, 0.0055, 0.0038]
+bench,torch_matvec_320,0.0069,ms  samples=[0.0085, 0.0321, 0.0069, 0.0068, 0.0068]
+bench,torch_dispatch_tiny_graph,0.0537,ms  samples=[0.0508, 0.0537, 0.0546, 0.053, 0.0541]
+bench,torch_mlp_train_step_b16,1.4511,ms  samples=[1.4305, 1.4511, 1.4678, 1.1954, 1.466]
+bench,torch_mingru_b16_d192,0.3964,ms  samples=[0.4163, 0.1453, 0.3983, 0.3964, 0.1411]
+bench,torch_online_single_d192,0.2633,ms  samples=[0.2696, 0.2174, 0.2946, 0.2186, 0.2633]
+bench,matmul_64_ijk,0.4564,1.15 GFLOPS sink=256.557
+bench,matmul_64_ikj,0.0402,13.05 GFLOPS sink=256.557
+bench,matmul_64_blocked,0.4401,1.19 GFLOPS sink=256.557
+bench,matmul_128_ijk,4.3955,0.95 GFLOPS sink=0.000
+bench,matmul_128_ikj,0.2247,18.67 GFLOPS sink=0.000
+bench,matmul_128_blocked,3.7036,1.13 GFLOPS sink=0.000
+bench,matmul_256_ijk,40.3433,0.83 GFLOPS sink=7.053
+bench,matmul_256_ikj,3.2067,10.46 GFLOPS sink=7.053
+bench,matmul_256_blocked,30.1970,1.11 GFLOPS sink=7.053
+bench,matmul_512_ikj,27.4729,9.77 GFLOPS sink=0.000
+bench,matmul_512_blocked,196.1306,1.37 GFLOPS sink=0.000
+bench,matmul_256_par4,0.9931,33.79 GFLOPS sink=13.609
+bench,matmul_512_par4,6.3598,42.21 GFLOPS sink=0.000
+bench,matvec_192,0.0396,0.93 GMAC/s sink=1423.347
+bench,matvec_512,0.2286,1.15 GMAC/s sink=1778.958
+bench,matvec_1024,0.9479,1.11 GMAC/s sink=0.000
+bench,dispatch_tiny_graph,0.00051,ms/graph sink=100000.0
+bench,mlp_train_step_b16_128_256_256_10,4.8720,ms/step sink=6.76
+bench,mlp_train_step_module_b16,5.2174,ms/step sink=6.76
+bench,mingru_like_step_b16_d192,3.3726,ms/step sink=0.00
+bench,mingru_unfused_b16_d192,3.0156,ms/step sink=21474.46
+bench,mingru_fused_b16_d192,4.4596,ms/step sink=21474.46
+bench,sigreg_b64_k128_dirs64,5.4790,ms/loss+grad sink=285667.22
+bench,sigreg_fused_b64_k128_dirs64,2.3009,ms/loss+grad sink=285607.41
+bench,online_single_sample_d192,0.6835,ms/update sink=548.59
+bench,online_module_fused_d192,0.7114,ms/update sink=610.66
+bench,rmsnorm_matvec_unfused_d512,9.1991,ms/step sink=6627798.00
+bench,rmsnorm_matvec_fused_d512,1.9895,ms/step sink=6627798.00
+bench,jepa_predictor_b32_144_256_128,5.5549,ms/step sink=0.26
+bench,matvec_192,0.0405,0.91 GMAC/s sink=1423.347
+bench,matvec_320,0.0884,1.16 GMAC/s sink=1612.547
+bench,matvec_512,0.2385,1.10 GMAC/s sink=1778.958
+bench,matmul_1024_ikj,154.7875,13.87 GFLOPS sink=0.000
+bench,matmul_1024_par4,133.6842,16.06 GFLOPS sink=0.000
+bench,dispatch_tiny_graph,0.00056,ms/graph sink=100000.0
+bench,online_module_fused_d192,0.5854,ms/update sink=610.66
+# torch 2.16.0+cpu threads=1 mkldnn=True
+bench,torch_matmul_64,0.0090,ms  samples=[0.009, 0.0093, 0.0089, 0.009, 0.0089]
+  -> 58.57 GFLOPS
+bench,torch_matmul_128,0.0578,ms  samples=[0.0567, 0.0572, 0.8034, 0.0578, 0.0654]
+  -> 72.56 GFLOPS
+bench,torch_matmul_256,0.4705,ms  samples=[0.4381, 0.4661, 0.4711, 0.4705, 0.4728]
+  -> 71.32 GFLOPS
+bench,torch_matmul_512,3.4713,ms  samples=[3.4713, 3.4294, 3.4248, 3.5032, 19.9465]
+  -> 77.33 GFLOPS
+bench,torch_matmul_1024,61.0696,ms  samples=[44.7864, 61.0696, 61.4457, 44.2096, 63.308]
+  -> 35.16 GFLOPS
+bench,torch_matvec_192,0.0033,ms  samples=[0.0033, 0.0297, 0.0033, 0.0033, 0.0033]
+  -> 11.02 GMAC/s
+bench,torch_matvec_320,0.0069,ms  samples=[0.007, 0.0068, 0.0317, 0.0068, 0.0069]
+  -> 14.83 GMAC/s
+bench,torch_matvec_512,0.0436,ms  samples=[0.0441, 0.0436, 0.0446, 0.0179, 0.0429]
+  -> 6.02 GMAC/s
+bench,torch_dispatch_tiny_graph,0.0517,ms  samples=[0.0463, 0.0517, 0.0523, 0.0511, 0.0517]
+bench,torch_mlp_train_step_b16,1.4073,ms  samples=[1.3999, 1.4676, 1.1499, 1.4121, 1.4073]
+bench,torch_mingru_b16_d192,0.3655,ms  samples=[0.3655, 0.1538, 0.4398, 0.4084, 0.1595]
+bench,torch_online_single_d192,0.2242,ms  samples=[0.223, 0.2783, 0.3049, 0.2149, 0.2242]
+# torch 2.16.0+cpu threads=1 mkldnn=True
+bench,torch_matmul_64,0.0090,ms  samples=[0.0095, 0.0092, 0.009, 0.0089, 0.0089]
+  -> 58.42 GFLOPS
+bench,torch_matmul_128,0.0589,ms  samples=[0.0589, 0.8839, 0.0577, 0.06, 0.0575]
+  -> 71.22 GFLOPS
+bench,torch_matmul_256,0.8743,ms  samples=[0.4391, 0.5037, 0.9467, 0.8743, 8.2887]
+  -> 38.38 GFLOPS
+bench,torch_matmul_512,5.7840,ms  samples=[20.0585, 5.659, 5.6553, 19.8211, 5.784]
+  -> 46.41 GFLOPS
+bench,torch_matmul_1024,63.0179,ms  samples=[65.13, 45.8773, 63.1236, 61.9529, 63.0179]
+  -> 34.08 GFLOPS
+bench,torch_matvec_192,0.0033,ms  samples=[0.0033, 0.0033, 0.0032, 0.0037, 0.0257]
+  -> 11.02 GMAC/s
+bench,torch_matvec_320,0.0071,ms  samples=[0.0068, 0.0068, 0.0071, 0.0373, 0.0413]
+  -> 14.45 GMAC/s
+bench,torch_matvec_512,0.0551,ms  samples=[0.0551, 0.0582, 0.0551, 0.0806, 0.0525]
+  -> 4.75 GMAC/s
+bench,torch_dispatch_tiny_graph,0.0524,ms  samples=[0.0704, 0.0524, 0.0515, 0.0514, 0.0527]
+bench,torch_mlp_train_step_b16,1.6181,ms  samples=[1.6181, 1.8979, 1.4633, 1.5109, 1.6352]
+bench,torch_mingru_b16_d192,0.4430,ms  samples=[0.443, 0.4641, 0.4549, 0.1422, 0.3922]
+bench,torch_online_single_d192,0.2770,ms  samples=[0.2135, 0.277, 0.3255, 0.2863, 0.2223]

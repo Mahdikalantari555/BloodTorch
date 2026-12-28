@@ -1,0 +1,33 @@
+name: Feature request
+description: New op, kernel, or workflow justified by a workload.
+title: "[feature] "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: workload
+    attributes:
+      label: Workload
+      description: Model/task, tensor shapes, batch size, hardware, latency or memory target.
+    validations:
+      required: true
+  - type: textarea
+    id: gap
+    attributes:
+      label: Why existing ops are not enough
+      description: What composition did you try, and where does it lose? Include measurements if you have them.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed API or kernel
+      description: Shapes, forward/backward semantics, constants, and edge cases.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Simpler compositions, deletion, or doing nothing.
+    validations:
+      required: false

@@ -1,0 +1,50 @@
+name: Bug report
+description: Incorrect result, crash, build failure, or documentation contradiction.
+title: "[bug] "
+labels: [bug]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Exact commands or smallest Blood snippet. Remove private paths/hostnames.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: Full error or wrong result.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: BloodTorch commit or tag
+      placeholder: e.g. v0.1.0 or commit SHA
+    validations:
+      required: true
+  - type: input
+    id: blood
+    attributes:
+      label: Blood version
+      description: Output of `blood --version`.
+      placeholder: blood 0.0.25 (...)
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: OS / CPU / RAM
+      placeholder: Ubuntu 24.04 x86-64, CPU model, RAM
+    validations:
+      required: true

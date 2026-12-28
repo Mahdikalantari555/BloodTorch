@@ -1,0 +1,12 @@
+Package {
+    name: "bloodtorch"
+    version: "0.1.0"
+    src: "."
+    entry: "bloodtorch.main"
+    caps: [.Env, .Stdio, .Scheduler]
+    test_caps: [.Env, .Stdio, .Scheduler]
+    batches: [
+        Batch { name: "bloodtorch", include: ["src/*.blood"], exclude: ["src/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["src/*_tests.blood"] }
+    ]
+}

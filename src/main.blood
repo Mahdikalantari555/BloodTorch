@@ -1,0 +1,797 @@
+/// BloodTorch benchmark harness. Prints CSV-ish lines:
+/// bench,<name>,<median_ms>,<gflops_or_note>
+namespace bloodtorch
+
+priv fn median(mut v: Vec<f64>) -> f64 {
+    v.sort()
+    v[v.len() / 2]
+}
+
+priv fn fmt(x: f64, digits: u64) -> str {
+    let scale = 1.0f64
+    for _i in 0u64..digits { scale *= 10.0f64 }
+    let scaled = (x * scale + 0.5f64).to_u64()
+    let int_part = scaled / scale.to_u64()
+    let frac = scaled % scale.to_u64()
+    let s = "$int_part."
+    let f = "$frac"
+    while f.len() < digits { f = "0$f" }
+    "$s$f"
+}
+
+priv fn rand_vec(n: u64, seed: u64) -> Vec<f32> {
+    let rng = std.rand.seeded(seed)
+    let v = zeros(n)
+    for i in 0u64..n { v[i] = rng.normal_f32() * 0.1f32 }
+    v
+}
+
+/// Time `reps` calls, 5 samples, return median ms per call. The closure is
+/// inlined by the caller pattern below via explicit loops instead — Blood
+/// closures are second-class, so each bench writes its own loop.
+priv fn bench_matmul(size: u64, variant: u64) needs { std.sys.Stdio } {
+    let a = rand_vec(size * size, 1)
+    let b = rand_vec(size * size, 2)
+    let reps = if size <= 64 { 200u64 } else if size <= 128 { 50u64 } else if size <= 256 { 10u64 } else { 3u64 }
+    let samples: Vec<f64> = []
+    let sink = 0.0f32
+    for _s in 0u64..5 {
+        let t0 = std.perf.now_ns()
+        for _r in 0u64..reps {
+            let c = if variant == 0 { matmul_ijk(a, b, size, size, size) } else if variant == 1 {
+                let c = zeros(size * size)
+                matmul_fast_assign(a, b, size, size, size, mut c)
+                c
+            } else { matmul_blocked(a, b, size, size, size) }
+            sink += c[0] + c[size * size - 1]
+        }
+        let dt = (std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64()
+        samples.push(dt)
+    }
+    let ms = median(mut samples)
+    let gflops = 2.0f64 * size.to_f64() * size.to_f64() * size.to_f64() / (ms / 1000.0f64) / 1.0e9f64
+    let name = if variant == 0 { "ijk" } else if variant == 1 { "fast" } else { "blocked" }
+    std.sys.Stdio.eprintln("bench,matmul_${size}_$name,${fmt(ms, 4)},${fmt(gflops, 2)} GFLOPS sink=${fmt(sink.to_f64(), 3)}")
+}
+
+priv fn bench_matvec(size: u64) needs { std.sys.Stdio } {
+    let w = rand_vec(size * size, 3)
+    let x = rand_vec(size, 4)
+    let reps = 2000u64
+    let samples: Vec<f64> = []
+    let sink = 0.0f32
+    for _s in 0u64..5 {
+        let y = zeros(size)
+        let t0 = std.perf.now_ns()
+        for _r in 0u64..reps { matvec_fast_assign(w, size, size, x, mut y) }
+        let dt = (std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64()
+        sink += y[0]
+        samples.push(dt)
+    }
+    let ms = median(mut samples)
+    let gmacs = size.to_f64() * size.to_f64() / (ms / 1000.0f64) / 1.0e9f64
+    std.sys.Stdio.eprintln("bench,matvec_$size,${fmt(ms, 4)},${fmt(gmacs, 2)} GMAC/s sink=${fmt(sink.to_f64(), 3)}")
+}
+
+/// Tiny-op dispatch: build a fresh tape, 2 leaves + add + sum + backward.
+/// This is the per-op overhead regime where PyTorch's Python/dispatch
+/// stack is weakest.
+priv fn bench_dispatch() needs { std.sys.Stdio } {
+    let reps = 20000u64
+    let samples: Vec<f64> = []
+    let sink = 0.0f32
+    for _s in 0u64..5 {
+        let t0 = std.perf.now_ns()
+        for _r in 0u64..reps {
+            let t = Tape.new()
+            let a = t.tensor(filled(16, 1.0f32), [16u64], true)
+            let b = t.tensor(filled(16, 2.0f32), [16u64], true)
+            let c = t.add(a, b)
+            let loss = t.sum(c)
+            t.backward(loss)
+            sink += t.tensors[a].grad[0]
+        }
+        let dt = (std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64()
+        samples.push(dt)
+    }
+    let ms = median(mut samples)
+    std.sys.Stdio.eprintln("bench,dispatch_tiny_graph,${fmt(ms, 5)},ms/graph sink=${fmt(sink.to_f64(), 1)}")
+}
+
+/// Tiny MLP train step: batch16, 128->256 GELU ->256 GELU ->10 CE,
+/// forward + backward + Adam, params persisted as flat buffers.
+priv fn bench_mlp_step() needs { std.sys.Stdio } {
+    let rng = std.rand.seeded(9)
+    let batch = 16u64
+    let xdata = zeros(batch * 128)
+    for i in 0u64..batch * 128 { xdata[i] = rng.normal_f32() }
+    let targets: Vec<u64> = []
+    for r in 0u64..batch { targets.push(r % 10) }
+    let w1 = rand_vec(128 * 256, 21)
+    let b1 = zeros(256)
+    let w2 = rand_vec(256 * 256, 22)
+    let b2 = zeros(256)
+    let w3 = rand_vec(256 * 10, 23)
+    let b3 = zeros(10)
+    let total = 128 * 256 + 256 + 256 * 256 + 256 + 256 * 10 + 10
+    let opt = Adam.new(total)
+    let reps = 200u64
+    let samples: Vec<f64> = []
+    let sink = 0.0f32
+    for _s in 0u64..5 {
+        let t0 = std.perf.now_ns()
+        for _r in 0u64..reps {
+            let t = Tape.new()
+            let xid = t.tensor(xdata.clone(), [batch, 128u64], false)
+            let w1id = t.tensor(w1.clone(), [128u64, 256u64], true)
+            let b1id = t.tensor(b1.clone(), [256u64], true)
+            let w2id = t.tensor(w2.clone(), [256u64, 256u64], true)
+            let b2id = t.tensor(b2.clone(), [256u64], true)
+            let w3id = t.tensor(w3.clone(), [256u64, 10u64], true)
+            let b3id = t.tensor(b3.clone(), [10u64], true)
+            let h1 = t.gelu(t.add_bias(t.matmul(xid, w1id), b1id))
+            let h2 = t.gelu(t.add_bias(t.matmul(h1, w2id), b2id))
+            let logits = t.add_bias(t.matmul(h2, w3id), b3id)
+            let loss = t.cross_entropy(logits, targets.clone())
+            sink += t.tensors[loss].data[0]
+            t.backward(loss)
+            opt.update(mut t, [w1id, b1id, w2id, b2id, w3id, b3id], 0.001f32)
+            w1 = t.tensors[w1id].data.clone()
+            b1 = t.tensors[b1id].data.clone()
+            w2 = t.tensors[w2id].data.clone()
+            b2 = t.tensors[b2id].data.clone()
+            w3 = t.tensors[w3id].data.clone()
+            b3 = t.tensors[b3id].data.clone()
+        }
+        let dt = (std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64()
+        samples.push(dt)
+    }
+    let ms = median(mut samples)
+    std.sys.Stdio.eprintln("bench,mlp_train_step_b16_128_256_256_10,${fmt(ms, 4)},ms/step sink=${fmt(sink.to_f64(), 2)}")
+}
+
+/// minGRU-shaped step: batch16, d=192, two d x d matmuls + gating
+/// elementwise ops (silu standing in for sigmoid/tanh). Forward + backward.
+priv fn bench_mingru_step() needs { std.sys.Stdio } {
+    let batch = 16u64
+    let d = 192u64
+    let xdata = rand_vec(batch * d, 31)
+    let hprev = rand_vec(batch * d, 32)
+    let wz = rand_vec(d * d, 33)
+    let wh = rand_vec(d * d, 34)
+    let reps = 200u64
+    let samples: Vec<f64> = []
+    let sink = 0.0f32
+    for _s in 0u64..5 {
+        let t0 = std.perf.now_ns()
+        for _r in 0u64..reps {
+            let t = Tape.new()
+            let xid = t.tensor(xdata.clone(), [batch, d], true)
+            let hid = t.tensor(hprev.clone(), [batch, d], true)
+            let wzid = t.tensor(wz.clone(), [d, d], true)
+            let whid = t.tensor(wh.clone(), [d, d], true)
+            let zg = t.matmul(xid, wzid)
+            let z = t.silu(zg)
+            let cand = t.matmul(xid, whid)
+            let act = t.silu(cand)
+            let mixed = t.add(t.mul(hid, z), t.mul(z, act))
+            let loss = t.sum(mixed)
+            sink += t.tensors[loss].data[0]
+            t.backward(loss)
+        }
+        let dt = (std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64()
+        samples.push(dt)
+    }
+    let ms = median(mut samples)
+    std.sys.Stdio.eprintln("bench,mingru_like_step_b16_d192,${fmt(ms, 4)},ms/step sink=${fmt(sink.to_f64(), 2)}")
+}
+
+/// Parallel matmul: split C into row-blocks, one chunk per worker via
+/// std.tasks.par_for_chunks_mut (PoolTasks = OS threads).
+priv fn bench_matmul_par(size: u64) needs { std.sys.Stdio, std.tasks.Tasks } {
+    let a = rand_vec(size * size, 1)
+    let b = rand_vec(size * size, 2)
+    let reps = if size <= 256 { 10u64 } else { 3u64 }
+    let samples: Vec<f64> = []
+    let sink = 0.0f32
+    for _s in 0u64..5 {
+        let t0 = std.perf.now_ns()
+        for _r in 0u64..reps {
+            let c = zeros(size * size)
+            let rows_per_chunk = size / 4
+            std.tasks.par_for_chunks_mut(mut c, rows_per_chunk * size) { chunk_idx, mut chunk =>
+                let i0 = chunk_idx * rows_per_chunk
+                let rows_here = chunk.len() / size
+                matmul_fast_rows(a, b, i0, rows_here, size, size, mut chunk)
+            }
+            sink += c[0]
+        }
+        let dt = (std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64()
+        samples.push(dt)
+    }
+    let ms = median(mut samples)
+    let gflops = 2.0f64 * size.to_f64() * size.to_f64() * size.to_f64() / (ms / 1000.0f64) / 1.0e9f64
+    std.sys.Stdio.eprintln("bench,matmul_${size}_par4,${fmt(ms, 4)},${fmt(gflops, 2)} GFLOPS sink=${fmt(sink.to_f64(), 3)}")
+}
+
+/// SIGReg-shaped loss+grad: batch64 latents k=128, random projections.
+/// Epps-Pulley style: for each of 64 directions, characteristic-function
+/// distance to N(0,1) over 17 quadrature nodes. This is the JEPA
+/// anti-collapse workload Blooduck actually runs.
+priv fn bench_sigreg() needs { std.sys.Stdio } {
+    let batch = 64u64
+    let k = 128u64
+    let dirs = 64u64
+    let nodes = 17u64
+    let z = rand_vec(batch * k, 41)
+    let proj = rand_vec(dirs * k, 42)
+    let reps = 200u64
+    let samples: Vec<f64> = []
+    let sink = 0.0f32
+    for _s in 0u64..5 {
+        let t0 = std.perf.now_ns()
+        for _r in 0u64..reps {
+            // p[batch, dirs] = z @ proj^T
+            let p = zeros(batch * dirs)
+            for i in 0u64..batch {
+                for dd in 0u64..dirs {
+                    let acc = 0.0f32
+                    for j in 0u64..k { acc += z[i * k + j] * proj[dd * k + j] }
+                    p[i * dirs + dd] = acc
+                }
+            }
+            let loss = 0.0f32
+            let dp = zeros(batch * dirs)
+            for dd in 0u64..dirs {
+                for node in 0u64..nodes {
+                    let tt = (node.to_f32() - 8.0f32) * 0.25f32
+                    let re = 0.0f32
+                    let im = 0.0f32
+                    for i in 0u64..batch {
+                        let ph = tt * p[i * dirs + dd]
+                        re += std.f32.cos(ph)
+                        im += std.f32.sin(ph)
+                    }
+                    re /= batch.to_f32()
+                    im /= batch.to_f32()
+                    let target = std.f32.exp(-0.5f32 * tt * tt)
+                    loss += (re - target) * (re - target) + im * im
+                    for i in 0u64..batch {
+                        let ph = tt * p[i * dirs + dd]
+                        dp[i * dirs + dd] += (2.0f32 / batch.to_f32()) * tt * (im * std.f32.cos(ph) - (re - target) * std.f32.sin(ph))
+                    }
+                }
+            }
+            sink += loss + dp[0]
+        }
+        let dt = (std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64()
+        samples.push(dt)
+    }
+    let ms = median(mut samples)
+    std.sys.Stdio.eprintln("bench,sigreg_b64_k128_dirs64,${fmt(ms, 4)},ms/loss+grad sink=${fmt(sink.to_f64(), 2)}")
+}
+
+/// Online single-sample update: one byte-step of a d=192 recurrent core,
+/// forward + backward + SGD on ~110k params. The conversation-time
+/// learning regime: latency per sample is the metric, not throughput.
+priv fn bench_online_step() needs { std.sys.Stdio } {
+    let d = 192u64
+    let x = rand_vec(d, 51)
+    let h = rand_vec(d, 52)
+    let wz = rand_vec(d * d, 53)
+    let wh = rand_vec(d * d, 54)
+    let reps = 1000u64
+    let samples: Vec<f64> = []
+    let sink = 0.0f32
+    for _s in 0u64..5 {
+        let t0 = std.perf.now_ns()
+        for _r in 0u64..reps {
+            let t = Tape.new()
+            let xid = t.tensor(x.clone(), [d], true)
+            let hid = t.tensor(h.clone(), [d], true)
+            let wzid = t.tensor(wz.clone(), [d, d], true)
+            let whid = t.tensor(wh.clone(), [d, d], true)
+            let z = t.silu(t.matvec(wzid, xid))
+            let cand = t.silu(t.matvec(whid, xid))
+            let mixed = t.add(t.mul(hid, z), t.mul(z, cand))
+            let loss = t.sum(mixed)
+            sink += t.tensors[loss].data[0]
+            t.backward(loss)
+            sgd_step(mut t, [wzid, whid], 0.001f32)
+        }
+        let dt = (std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64()
+        samples.push(dt)
+    }
+    let ms = median(mut samples)
+    std.sys.Stdio.eprintln("bench,online_single_sample_d192,${fmt(ms, 4)},ms/update sink=${fmt(sink.to_f64(), 2)}")
+}
+
+/// Latent predictor MLP (JEPA): batch32, [z(128)+a(16)] -> 256 -> 128,
+/// forward + backward + Adam.
+priv fn bench_predictor() needs { std.sys.Stdio } {
+    let batch = 32u64
+    let xdata = rand_vec(batch * 144, 61)
+    let target = rand_vec(batch * 128, 62)
+    let w1 = rand_vec(144 * 256, 63)
+    let b1 = zeros(256)
+    let w2 = rand_vec(256 * 128, 64)
+    let b2 = zeros(128)
+    let opt = Adam.new(144 * 256 + 256 + 256 * 128 + 128)
+    let reps = 200u64
+    let samples: Vec<f64> = []
+    let sink = 0.0f32
+    for _s in 0u64..5 {
+        let t0 = std.perf.now_ns()
+        for _r in 0u64..reps {
+            let t = Tape.new()
+            let xid = t.tensor(xdata.clone(), [batch, 144u64], false)
+            let tid = t.tensor(target.clone(), [batch, 128u64], false)
+            let w1id = t.tensor(w1.clone(), [144u64, 256u64], true)
+            let b1id = t.tensor(b1.clone(), [256u64], true)
+            let w2id = t.tensor(w2.clone(), [256u64, 128u64], true)
+            let b2id = t.tensor(b2.clone(), [128u64], true)
+            let h = t.gelu(t.add_bias(t.matmul(xid, w1id), b1id))
+            let pred = t.add_bias(t.matmul(h, w2id), b2id)
+            let diff = t.add(pred, t.scale(tid, -1.0f32))
+            let loss = t.scale(t.sum(t.mul(diff, diff)), 1.0f32 / (batch * 128).to_f32())
+            sink += t.tensors[loss].data[0]
+            t.backward(loss)
+            opt.update(mut t, [w1id, b1id, w2id, b2id], 0.001f32)
+            w1 = t.tensors[w1id].data.clone()
+            b1 = t.tensors[b1id].data.clone()
+            w2 = t.tensors[w2id].data.clone()
+            b2 = t.tensors[b2id].data.clone()
+        }
+        let dt = (std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64()
+        samples.push(dt)
+    }
+    let ms = median(mut samples)
+    std.sys.Stdio.eprintln("bench,jepa_predictor_b32_144_256_128,${fmt(ms, 4)},ms/step sink=${fmt(sink.to_f64(), 2)}")
+}
+
+/// Same MLP step as bench_mlp_step, but persistent Module: params and
+/// optimizer state live across steps, tape arena resets/recycles.
+priv fn bench_mlp_step_module() needs { std.sys.Stdio } {
+    let rng = std.rand.seeded(9)
+    let batch = 16u64
+    let xdata = zeros(batch * 128)
+    for i in 0u64..batch * 128 { xdata[i] = rng.normal_f32() }
+    let targets: Vec<u64> = []
+    for r in 0u64..batch { targets.push(r % 10) }
+    let m = Module.new()
+    let xid = m.buffer(xdata, [batch, 128u64], false)
+    let w1 = m.param(rand_vec(128 * 256, 21), [128u64, 256u64])
+    let b1 = m.param(zeros(256), [256u64])
+    let w2 = m.param(rand_vec(256 * 256, 22), [256u64, 256u64])
+    let b2 = m.param(zeros(256), [256u64])
+    let w3 = m.param(rand_vec(256 * 10, 23), [256u64, 10u64])
+    let b3 = m.param(zeros(10), [10u64])
+    m.finalize()
+    let reps = 200u64
+    let samples: Vec<f64> = []
+    let sink = 0.0f32
+    for _s in 0u64..5 {
+        let t0 = std.perf.now_ns()
+        for _r in 0u64..reps {
+            m.begin_step()
+            let h1 = m.tape.gelu(m.tape.add_bias(m.tape.matmul(xid, w1), b1))
+            let h2 = m.tape.gelu(m.tape.add_bias(m.tape.matmul(h1, w2), b2))
+            let logits = m.tape.add_bias(m.tape.matmul(h2, w3), b3)
+            let loss = m.tape.cross_entropy(logits, targets.clone())
+            sink += m.tape.tensors[loss].data[0]
+            m.step_adam(loss, 0.001f32)
+        }
+        let dt = (std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64()
+        samples.push(dt)
+    }
+    let ms = median(mut samples)
+    std.sys.Stdio.eprintln("bench,mlp_train_step_module_b16,${fmt(ms, 4)},ms/step sink=${fmt(sink.to_f64(), 2)}")
+}
+
+/// Proper minGRU step b16 d192, persistent module, unfused tape ops vs
+/// fused kernel. Same math both ways: z=sigmoid(x@Wz), out=h+z*(x@Wh-h),
+/// loss=sum(out^2), fwd+bwd (no optimizer, to isolate the kernel).
+priv fn bench_mingru(fused: bool) needs { std.sys.Stdio } {
+    let batch = 16u64
+    let d = 192u64
+    let m = Module.new()
+    let xid = m.buffer(rand_vec(batch * d, 31), [batch, d], true)
+    let hid = m.buffer(rand_vec(batch * d, 32), [batch, d], true)
+    let wz = m.param(rand_vec(d * d, 33), [d, d])
+    let wh = m.param(rand_vec(d * d, 34), [d, d])
+    m.finalize()
+    let reps = 200u64
+    let samples: Vec<f64> = []
+    let sink = 0.0f32
+    for _s in 0u64..5 {
+        let t0 = std.perf.now_ns()
+        for _r in 0u64..reps {
+            m.begin_step()
+            let out = if fused {
+                m.tape.mingru(xid, hid, wz, wh)
+            } else {
+                let z = m.tape.sigmoid(m.tape.matmul(xid, wz))
+                let hg = m.tape.matmul(xid, wh)
+                let diff = m.tape.add(hg, m.tape.scale(hid, -1.0f32))
+                m.tape.add(hid, m.tape.mul(z, diff))
+            }
+            let loss = m.tape.sum(m.tape.mul(out, out))
+            sink += m.tape.tensors[loss].data[0]
+            m.tape.backward(loss)
+        }
+        let dt = (std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64()
+        samples.push(dt)
+    }
+    let ms = median(mut samples)
+    let name = if fused { "mingru_fused_b16_d192" } else { "mingru_unfused_b16_d192" }
+    std.sys.Stdio.eprintln("bench,$name,${fmt(ms, 4)},ms/step sink=${fmt(sink.to_f64(), 2)}")
+}
+
+priv fn bench_mingru_fwd(fused: bool) needs { std.sys.Stdio } {
+    let batch = 16u64
+    let d = 192u64
+    let m = Module.new()
+    let xid = m.buffer(rand_vec(batch * d, 31), [batch, d], true)
+    let hid = m.buffer(rand_vec(batch * d, 32), [batch, d], true)
+    let wz = m.param(rand_vec(d * d, 33), [d, d])
+    let wh = m.param(rand_vec(d * d, 34), [d, d])
+    m.finalize()
+    let reps = 500u64
+    let samples: Vec<f64> = []
+    let sink = 0.0f32
+    for _s in 0u64..5 {
+        let t0 = std.perf.now_ns()
+        for _r in 0u64..reps {
+            m.begin_step()
+            let out = if fused {
+                m.tape.mingru(xid, hid, wz, wh)
+            } else {
+                let z = m.tape.sigmoid(m.tape.matmul(xid, wz))
+                let hg = m.tape.matmul(xid, wh)
+                let diff = m.tape.add(hg, m.tape.scale(hid, -1.0f32))
+                m.tape.add(hid, m.tape.mul(z, diff))
+            }
+            sink += m.tape.tensors[out].data[0]
+        }
+        let dt = (std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64()
+        samples.push(dt)
+    }
+    let ms = median(mut samples)
+    let name = if fused { "mingru_fused_fwd_b16_d192" } else { "mingru_unfused_fwd_b16_d192" }
+    std.sys.Stdio.eprintln("bench,$name,${fmt(ms, 4)},ms/step sink=${fmt(sink.to_f64(), 2)}")
+}
+
+/// Online single-sample update, persistent module + fused minGRU:
+/// batch=1 step, fwd+bwd+SGD on ~74k params (2 x 192x192).
+priv fn bench_online_module() needs { std.sys.Stdio } {
+    let d = 192u64
+    let m = Module.new()
+    let xid = m.buffer(rand_vec(d, 51), [1u64, d], true)
+    let hid = m.buffer(rand_vec(d, 52), [1u64, d], true)
+    let wz = m.param(rand_vec(d * d, 53), [d, d])
+    let wh = m.param(rand_vec(d * d, 54), [d, d])
+    m.finalize()
+    let reps = 1000u64
+    let samples: Vec<f64> = []
+    let sink = 0.0f32
+    for _s in 0u64..5 {
+        let t0 = std.perf.now_ns()
+        for _r in 0u64..reps {
+            m.begin_step()
+            let out = m.tape.mingru(xid, hid, wz, wh)
+            let loss = m.tape.sum(m.tape.mul(out, out))
+            sink += m.tape.tensors[loss].data[0]
+            m.step_sgd(loss, 0.001f32)
+        }
+        let dt = (std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64()
+        samples.push(dt)
+    }
+    let ms = median(mut samples)
+    std.sys.Stdio.eprintln("bench,online_module_fused_d192,${fmt(ms, 4)},ms/update sink=${fmt(sink.to_f64(), 2)}")
+}
+
+/// Fused SIGReg (rotation recurrence + workspace reuse), same shape and
+/// loss definition as bench_sigreg.
+priv fn bench_sigreg_fused() needs { std.sys.Stdio } {
+    let batch = 64u64
+    let k = 128u64
+    let dirs = 64u64
+    let z = rand_vec(batch * k, 41)
+    let proj = rand_vec(dirs * k, 42)
+    let ws = SigregWs.new(batch, k, dirs, proj)
+    let dz = zeros(batch * k)
+    let reps = 200u64
+    let samples: Vec<f64> = []
+    let sink = 0.0f32
+    for _s in 0u64..5 {
+        let t0 = std.perf.now_ns()
+        for _r in 0u64..reps {
+            sink += sigreg_fused(z, proj, mut ws, mut dz) + dz[0]
+        }
+        let dt = (std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64()
+        samples.push(dt)
+    }
+    let ms = median(mut samples)
+    std.sys.Stdio.eprintln("bench,sigreg_fused_b64_k128_dirs64,${fmt(ms, 4)},ms/loss+grad sink=${fmt(sink.to_f64(), 2)}")
+}
+
+/// Fused RMSNorm+matvec vs unfused rmsnorm+matvec, d=512 decode shape,
+/// fwd+bwd through a persistent module.
+priv fn bench_rmsnorm_matvec(fused: bool) needs { std.sys.Stdio } {
+    let d = 512u64
+    let m = Module.new()
+    let wid = m.param(rand_vec(d * d, 81), [d, d])
+    let xid = m.buffer(rand_vec(d, 82), [d], true)
+    let gid = m.param(filled(d, 1.0f32), [d])
+    m.finalize()
+    let reps = 500u64
+    let samples: Vec<f64> = []
+    let sink = 0.0f32
+    for _s in 0u64..5 {
+        let t0 = std.perf.now_ns()
+        for _r in 0u64..reps {
+            m.begin_step()
+            let y = if fused {
+                m.tape.rmsnorm_matvec(wid, xid, gid)
+            } else {
+                let x2 = m.tape.tensor(m.tape.tensors[xid].data.clone(), [1u64, d], true)
+                let normed = m.tape.rmsnorm(x2, gid)
+                let flat = m.tape.transpose(normed)
+                let y2 = m.tape.matmul(wid, flat)
+                y2
+            }
+            let loss = m.tape.sum(m.tape.mul(y, y))
+            sink += m.tape.tensors[loss].data[0]
+            m.tape.backward(loss)
+        }
+        let dt = (std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64()
+        samples.push(dt)
+    }
+    let ms = median(mut samples)
+    let name = if fused { "rmsnorm_matvec_fused_d512" } else { "rmsnorm_matvec_unfused_d512" }
+    std.sys.Stdio.eprintln("bench,$name,${fmt(ms, 4)},ms/step sink=${fmt(sink.to_f64(), 2)}")
+}
+
+
+priv fn print_usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("BloodTorch 0.1.0 — CPU-first tensor runtime in Blood")
+    std.sys.Stdio.eprintln("usage: bloodtorch <command>")
+    std.sys.Stdio.eprintln("  hello         print a smoke-test line")
+    std.sys.Stdio.eprintln("  example       train a tiny persistent MLP (deterministic)")
+    std.sys.Stdio.eprintln("  example-transformer  train a tiny causal transformer LM")
+    std.sys.Stdio.eprintln("  bench-quick   short hardware benchmark")
+    std.sys.Stdio.eprintln("  bench-focused fused/unfused and training-step benchmarks")
+    std.sys.Stdio.eprintln("  bench         full benchmark suite")
+    std.sys.Stdio.eprintln("  version       print version")
+    std.sys.Stdio.eprintln("  help          print this help")
+}
+
+/// Smallest end-to-end training example: persistent parameters, arena reset
+/// per step, GELU MLP, cross-entropy, Adam. Deterministic seeds make the
+/// output suitable as a smoke test on new hardware.
+priv fn run_example() -> u8 needs { std.sys.Stdio } {
+    let rng = std.rand.seeded(7)
+    let batch = 16u64
+    let din = 8u64
+    let hid = 32u64
+    let dout = 3u64
+    let xdata = zeros(batch * din)
+    for i in 0u64..batch * din { xdata[i] = rng.normal_f32() }
+    let targets: Vec<u64> = []
+    for r in 0u64..batch {
+        targets.push(if xdata[r * din] > 0.5f32 { 0u64 } else if xdata[r * din] < -0.5f32 { 2u64 } else { 1u64 })
+    }
+
+    let m = Module.new()
+    let xid = m.buffer(xdata, [batch, din], false)
+    let w1 = m.randn_param([din, hid], 0.3f32, 71)
+    let b1 = m.param(zeros(hid), [hid])
+    let w2 = m.randn_param([hid, dout], 0.3f32, 72)
+    let b2 = m.param(zeros(dout), [dout])
+    m.finalize()
+
+    let first = 0.0f32
+    let last = 0.0f32
+    for step in 0u64..60 {
+        m.begin_step()
+        let h = m.tape.gelu(m.tape.add_bias(m.tape.matmul(xid, w1), b1))
+        let logits = m.tape.add_bias(m.tape.matmul(h, w2), b2)
+        let loss = m.tape.cross_entropy(logits, targets.clone())
+        if step == 0 { first = m.tape.tensors[loss].data[0] }
+        last = m.tape.tensors[loss].data[0]
+        m.step_adam(loss, 0.01f32)
+    }
+    std.sys.Stdio.eprintln("example,mlp,first_loss=${fmt(first.to_f64(), 6)},last_loss=${fmt(last.to_f64(), 6)},params=${m.param_count()}")
+    if last < first * 0.5f32 { 0 } else { 1 }
+}
+
+priv fn bench_quick() needs { std.sys.Stdio, std.tasks.Tasks } {
+    // Formerly bench5: includes matvec 320 and 1024^2 matmul, where
+    // oneDNN-class GEMM is expected to beat the current ikj kernel.
+    bench_matvec(192)
+    bench_matvec(320)
+    bench_matvec(512)
+    bench_matmul(1024, 1)
+    bench_matmul_par(1024)
+    bench_dispatch()
+    bench_online_module()
+}
+
+
+/// Tiny causal transformer LM end-to-end: embedding + position, two
+/// pre-norm blocks (single-head causal attention, SwiGLU-style MLP),
+/// AdamW with grad clipping. Synthetic token pattern; deterministic.
+/// This is the MVP decoder proof: the full training loop a PyTorch user
+/// would write, in one Blood binary with no Python.
+priv fn run_transformer(steps: u64, report: bool) -> (f32, f32, u64) needs { std.sys.Stdio } {
+    let vocab = 64u64
+    let seq = 32u64
+    let d = 64u64
+    let hid = 128u64
+    let tokens: Vec<u64> = []
+    let targets: Vec<u64> = []
+    for i in 0u64..seq {
+        tokens.push((i * 7 + 3) % vocab)
+        targets.push(((i + 1) * 7 + 3) % vocab)
+    }
+    let m = Module.new()
+    let emb = m.randn_param([vocab, d], 0.1f32, 101)
+    let pos = m.randn_param([seq, d], 0.05f32, 102)
+    // Per-layer params: gain1, wq, wk, wv, wo, gain2, wgate, wup, wdown
+    let layers: Vec<Vec<u64>> = []
+    for layer in 0u64..2 {
+        let base = 200 + layer * 20
+        let ids: Vec<u64> = [
+            m.param(filled(d, 1.0f32), [d]),
+            m.randn_param([d, d], 0.1f32, base + 1),
+            m.randn_param([d, d], 0.1f32, base + 2),
+            m.randn_param([d, d], 0.1f32, base + 3),
+            m.randn_param([d, d], 0.1f32, base + 4),
+            m.param(filled(d, 1.0f32), [d]),
+            m.randn_param([d, hid], 0.1f32, base + 6),
+            m.randn_param([d, hid], 0.1f32, base + 7),
+            m.randn_param([hid, d], 0.1f32, base + 8),
+        ]
+        layers.push(ids)
+    }
+    let gainf = m.param(filled(d, 1.0f32), [d])
+    let head = m.randn_param([d, vocab], 0.1f32, 301)
+    m.finalize()
+    let first = 0.0f32
+    let last = 0.0f32
+    for step in 0u64..steps {
+        m.begin_step()
+        let e = m.tape.embedding(emb, tokens.clone())
+        let x = m.tape.add(e, pos)
+        for layer in 0u64..2 {
+            let ids = layers[layer].clone()
+            let n1 = m.tape.rmsnorm(x, ids[0])
+            let q = m.tape.matmul(n1, ids[1])
+            let k = m.tape.matmul(n1, ids[2])
+            let v = m.tape.matmul(n1, ids[3])
+            let attn = m.tape.attention(q, k, v, true)
+            let x2 = m.tape.add(x, m.tape.matmul(attn, ids[4]))
+            let n2 = m.tape.rmsnorm(x2, ids[5])
+            let gate = m.tape.silu(m.tape.matmul(n2, ids[6]))
+            let up = m.tape.matmul(n2, ids[7])
+            let mlp = m.tape.matmul(m.tape.mul(gate, up), ids[8])
+            x = m.tape.add(x2, mlp)
+        }
+        let nf = m.tape.rmsnorm(x, gainf)
+        let logits = m.tape.matmul(nf, head)
+        let loss = m.tape.cross_entropy(logits, targets.clone())
+        if step == 0 { first = m.tape.tensors[loss].data[0] }
+        last = m.tape.tensors[loss].data[0]
+        let _norm = m.step_adamw(loss, 0.005f32, 0.01f32, 1.0f32)
+    }
+    if report {
+        std.sys.Stdio.eprintln("example,transformer,first_loss=${fmt(first.to_f64(), 6)},last_loss=${fmt(last.to_f64(), 6)},params=${m.param_count()},steps=$steps")
+    }
+    (first, last, m.param_count())
+}
+
+priv fn run_transformer_example() -> u8 needs { std.sys.Stdio } {
+    let (first, last, _params) = run_transformer(200, true)
+    if last < first * 0.5f32 { 0 } else { 1 }
+}
+
+priv fn bench_focused() needs { std.sys.Stdio } {
+    // Formerly bench2, plus the minGRU forward pair from bench3.
+    bench_mlp_step()
+    bench_mlp_step_module()
+    bench_mingru_fwd(false)
+    bench_mingru_fwd(true)
+    bench_mingru(false)
+    bench_mingru(true)
+    bench_online_step()
+    bench_online_module()
+    bench_sigreg()
+    bench_sigreg_fused()
+    bench_rmsnorm_matvec(false)
+    bench_rmsnorm_matvec(true)
+    bench_transformer_step()
+}
+
+priv fn bench_transformer_step() needs { std.sys.Stdio } {
+    let samples: Vec<f64> = []
+    let sink = 0.0f32
+    for _s in 0u64..5 {
+        let t0 = std.perf.now_ns()
+        let (_first, last, _params) = run_transformer(20, false)
+        samples.push((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / 20.0f64)
+        sink += last
+    }
+    let ms = median(mut samples)
+    std.sys.Stdio.eprintln("bench,transformer_train_step_seq32_d64_2layer,${fmt(ms, 4)},ms/step sink=${fmt(sink.to_f64(), 3)}")
+}
+
+priv fn bench_full() needs { std.sys.Stdio, std.tasks.Tasks } {
+    bench_matmul(64, 0)
+    bench_matmul(64, 1)
+    bench_matmul(64, 2)
+    bench_matmul(128, 0)
+    bench_matmul(128, 1)
+    bench_matmul(128, 2)
+    bench_matmul(256, 0)
+    bench_matmul(256, 1)
+    bench_matmul(256, 2)
+    bench_matmul(512, 1)
+    bench_matmul(512, 2)
+    bench_matmul_par(256)
+    bench_matmul_par(512)
+    bench_matvec(192)
+    bench_matvec(512)
+    bench_matvec(1024)
+    bench_dispatch()
+    bench_mlp_step()
+    bench_mlp_step_module()
+    bench_mingru_step()
+    bench_mingru(false)
+    bench_mingru(true)
+    bench_sigreg()
+    bench_sigreg_fused()
+    bench_online_step()
+    bench_online_module()
+    bench_rmsnorm_matvec(false)
+    bench_rmsnorm_matvec(true)
+    bench_predictor()
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let mode = if args.len() > 0 { args[0].clone() } else { "help" }
+    if args.len() > 1 {
+        std.sys.Stdio.eprintln("error: expected at most one command")
+        print_usage()
+        return 2
+    }
+    if mode == "hello" {
+        std.sys.Stdio.eprintln("BloodTorch ok")
+        return 0
+    }
+    if mode == "example" { return run_example() }
+    if mode == "example-transformer" { return run_transformer_example() }
+    if mode == "version" || mode == "--version" || mode == "-V" {
+        std.sys.Stdio.eprintln("bloodtorch 0.1.0 (Blood 0.0.25)")
+        return 0
+    }
+    if mode == "help" || mode == "--help" || mode == "-h" {
+        print_usage()
+        return 0
+    }
+    if mode == "bench-quick" || mode == "bench5" {
+        provide { std.tasks.PoolTasks } { bench_quick() }
+        return 0
+    }
+    if mode == "bench-focused" || mode == "bench2" {
+        bench_focused()
+        return 0
+    }
+    if mode == "bench" {
+        provide { std.tasks.PoolTasks } { bench_full() }
+        return 0
+    }
+    std.sys.Stdio.eprintln("error: unknown command '$mode'")
+    print_usage()
+    2
+}

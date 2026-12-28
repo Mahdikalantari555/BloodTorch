@@ -1,0 +1,21 @@
+# Build outputs
+/bloodtorch
+/bloodtorch.exe
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+
+# Blood caches/stores
+/.blood/
+src/.blood/
+
+# Local benchmark reports (attach to issues; do not commit by default)
+/benchmark-report.md
+/reports/
+
+# Editor/OS noise
+.DS_Store
+*.swp
+*~

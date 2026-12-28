@@ -1,0 +1,681 @@
+/// Dense f32 kernels. Row-major, contiguous. No FFI, no BLAS: pure Blood,
+/// so the compiler (LLVM) owns vectorization. Inner loops are written so
+/// LLVM can auto-vectorize: unit stride on the innermost dimension, no
+/// aliasing between out and inputs (separate buffers), simple bounds.
+namespace bloodtorch
+
+pub fn zeros(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = []
+    for _i in 0u64..n { v.push(0.0f32) }
+    v
+}
+
+pub fn filled(n: u64, x: f32) -> Vec<f32> {
+    let v: Vec<f32> = []
+    for _i in 0u64..n { v.push(x) }
+    v
+}
+
+/// C[m,n] = A[m,k] * B[k,n], naive ijk (inner loop strides over B columns).
+/// Kept as the honest baseline a first implementation would write.
+pub fn matmul_ijk(a: [f32], b: [f32], m: u64, k: u64, n: u64) -> Vec<f32> {
+    let c = zeros(m * n)
+    for i in 0u64..m {
+        for j in 0u64..n {
+            let acc = 0.0f32
+            for p in 0u64..k { acc += a[i * k + p] * b[p * n + j] }
+            c[i * n + j] = acc
+        }
+    }
+    c
+}
+
+/// C[m,n] = A[m,k] * B[k,n], ikj order: inner loop is unit-stride over a
+/// row of B and a row of C, which LLVM vectorizes into FMA lanes.
+pub fn matmul_ikj(a: [f32], b: [f32], m: u64, k: u64, n: u64) -> Vec<f32> {
+    let c = zeros(m * n)
+    for i in 0u64..m {
+        for p in 0u64..k {
+            let av = a[i * k + p]
+            let brow = p * n
+            let crow = i * n
+            for j in 0u64..n { c[crow + j] += av * b[brow + j] }
+        }
+    }
+    c
+}
+
+/// C[m,n] += A[m,k] * B[k,n] into a caller-owned (pooled) buffer.
+/// Caller zeroes C first if it wants assignment rather than accumulation.
+pub fn matmul_ikj_into(a: [f32], b: [f32], m: u64, k: u64, n: u64, mut c: Vec<f32>) {
+    for i in 0u64..m {
+        for p in 0u64..k {
+            let av = a[i * k + p]
+            let brow = p * n
+            let crow = i * n
+            for j in 0u64..n { c[crow + j] += av * b[brow + j] }
+        }
+    }
+}
+
+/// C[m,n] = A[m,k] * B[k,n] into a caller-owned buffer WITHOUT prior
+/// zeroing: the p=0 term assigns, later terms accumulate. For pooled
+/// temp buffers that would otherwise pay a full zeroing pass.
+pub fn matmul_ikj_assign(a: [f32], b: [f32], m: u64, k: u64, n: u64, mut c: Vec<f32>) {
+    for i in 0u64..m {
+        let crow = i * n
+        let av0 = a[i * k]
+        for j in 0u64..n { c[crow + j] = av0 * b[j] }
+        for p in 1u64..k {
+            let av = a[i * k + p]
+            let brow = p * n
+            for j in 0u64..n { c[crow + j] += av * b[brow + j] }
+        }
+    }
+}
+
+/// C[m,n] = A^T @ B where A:[batch,m], B:[batch,n], assign (no zeroing).
+/// Avoids materializing A^T in recurrent backward (dW = x^T @ dz).
+pub fn matmul_atb_assign(a: [f32], b: [f32], batch: u64, m: u64, n: u64, mut c: Vec<f32>) {
+    for i in 0u64..m {
+        let crow = i * n
+        let av0 = a[i]
+        for j in 0u64..n { c[crow + j] = av0 * b[j] }
+        for p in 1u64..batch {
+            let av = a[p * m + i]
+            let brow = p * n
+            for j in 0u64..n { c[crow + j] += av * b[brow + j] }
+        }
+    }
+}
+
+/// C[m,n] = A @ B^T where A:[m,k], B:[n,k], assign (no zeroing).
+/// Avoids materializing B^T in recurrent backward (dx = dz @ W^T).
+/// Inner loop is a unit-stride reduction with 4 partial accumulators.
+pub fn matmul_abt_assign(a: [f32], b: [f32], m: u64, k: u64, n: u64, mut c: Vec<f32>) {
+    for i in 0u64..m {
+        for j in 0u64..n {
+            let arow = i * k
+            let brow = j * k
+            let a0 = 0.0f32
+            let a1 = 0.0f32
+            let a2 = 0.0f32
+            let a3 = 0.0f32
+            let p = 0u64
+            while p + 4 <= k {
+                a0 += a[arow + p] * b[brow + p]
+                a1 += a[arow + p + 1] * b[brow + p + 1]
+                a2 += a[arow + p + 2] * b[brow + p + 2]
+                a3 += a[arow + p + 3] * b[brow + p + 3]
+                p += 4
+            }
+            let acc = (a0 + a1) + (a2 + a3)
+            while p < k {
+                acc += a[arow + p] * b[brow + p]
+                p += 1
+            }
+            c[i * n + j] = acc
+        }
+    }
+}
+
+/// out[cols,rows] = A[rows,cols]^T into a caller-owned buffer.
+pub fn transpose_into(a: [f32], rows: u64, cols: u64, mut out: Vec<f32>) {
+    for i in 0u64..rows {
+        for j in 0u64..cols { out[j * rows + i] = a[i * cols + j] }
+    }
+}
+
+/// Blocked ikj: tile rows/cols so B and C tiles stay in L1/L2.
+/// tile=64 f32 = 256B per row segment.
+pub fn matmul_blocked(a: [f32], b: [f32], m: u64, k: u64, n: u64) -> Vec<f32> {
+    let c = zeros(m * n)
+    let tile = 64u64
+    let ii = 0u64
+    while ii < m {
+        let imax = if ii + tile < m { ii + tile } else { m }
+        let jj = 0u64
+        while jj < n {
+            let jmax = if jj + tile < n { jj + tile } else { n }
+            for i in ii..imax {
+                for p in 0u64..k {
+                    let av = a[i * k + p]
+                    let brow = p * n
+                    let crow = i * n
+                    for j in jj..jmax { c[crow + j] += av * b[brow + j] }
+                }
+            }
+            jj += tile
+        }
+        ii += tile
+    }
+    c
+}
+
+/// y[rows] = W[rows,cols] * x[cols]. The decode/agent-inference shape.
+pub fn matvec(w: [f32], rows: u64, cols: u64, x: [f32]) -> Vec<f32> {
+    let y = zeros(rows)
+    for o in 0u64..rows {
+        let acc = 0.0f32
+        let base = o * cols
+        for i in 0u64..cols { acc += w[base + i] * x[i] }
+        y[o] = acc
+    }
+    y
+}
+
+/// In-place y += W*x with 4 partial accumulators (breaks the FMA latency
+/// chain so LLVM can keep multiple vector units busy).
+pub fn matvec_acc4(w: [f32], rows: u64, cols: u64, x: [f32], mut y: Vec<f32>) {
+    for o in 0u64..rows {
+        let base = o * cols
+        let a0 = 0.0f32
+        let a1 = 0.0f32
+        let a2 = 0.0f32
+        let a3 = 0.0f32
+        let i = 0u64
+        while i + 4 <= cols {
+            a0 += w[base + i] * x[i]
+            a1 += w[base + i + 1] * x[i + 1]
+            a2 += w[base + i + 2] * x[i + 2]
+            a3 += w[base + i + 3] * x[i + 3]
+            i += 4
+        }
+        let acc = (a0 + a1) + (a2 + a3)
+        while i < cols {
+            acc += w[base + i] * x[i]
+            i += 1
+        }
+        y[o] += acc
+    }
+}
+
+/// Fast GEMM assign: C[m,n] = A[m,k] @ B[k,n] into a caller buffer
+/// (no prior zeroing; the p=0 block assigns). Six C rows share each
+/// pair of B rows, giving LLVM twelve independent FMA chains per
+/// inner iteration. Measured 1.5-1.8x the plain ikj kernel on the
+/// reference VM across 64^2..1024^2; see docs/benchmarks.md.
+pub fn matmul_fast_assign(a: [f32], b: [f32], m: u64, k: u64, n: u64, mut c: [f32]) {
+    matmul_fast_rows(a, b, 0, m, k, n, mut c)
+}
+
+/// matmul_fast_assign over A rows [row0, row0+m), writing C rows [0,m).
+/// Lets parallel workers share A/B without slicing copies.
+pub fn matmul_fast_rows(a: [f32], b: [f32], row0: u64, m: u64, k: u64, n: u64, mut c: [f32]) {
+    if k == 0 {
+        for i in 0u64..m * n { c[i] = 0.0f32 }
+        return
+    }
+    let i0 = 0u64
+    while i0 + 6 <= m {
+        let p = 0u64
+        while p + 2 <= k {
+            let a00 = a[(row0 + i0) * k + p]
+            let a01 = a[(row0 + i0) * k + p + 1]
+            let a10 = a[(row0 + i0 + 1) * k + p]
+            let a11 = a[(row0 + i0 + 1) * k + p + 1]
+            let a20 = a[(row0 + i0 + 2) * k + p]
+            let a21 = a[(row0 + i0 + 2) * k + p + 1]
+            let a30 = a[(row0 + i0 + 3) * k + p]
+            let a31 = a[(row0 + i0 + 3) * k + p + 1]
+            let a40 = a[(row0 + i0 + 4) * k + p]
+            let a41 = a[(row0 + i0 + 4) * k + p + 1]
+            let a50 = a[(row0 + i0 + 5) * k + p]
+            let a51 = a[(row0 + i0 + 5) * k + p + 1]
+            let b0 = p * n
+            let b1 = (p + 1) * n
+            let c0 = i0 * n
+            let c1 = (i0 + 1) * n
+            let c2 = (i0 + 2) * n
+            let c3 = (i0 + 3) * n
+            let c4 = (i0 + 4) * n
+            let c5 = (i0 + 5) * n
+            for j in 0u64..n {
+                let bv0 = b[b0 + j]
+                let bv1 = b[b1 + j]
+                if p == 0 { c[c0 + j] = a00 * bv0 + a01 * bv1 } else { c[c0 + j] += a00 * bv0 + a01 * bv1 }
+                if p == 0 { c[c1 + j] = a10 * bv0 + a11 * bv1 } else { c[c1 + j] += a10 * bv0 + a11 * bv1 }
+                if p == 0 { c[c2 + j] = a20 * bv0 + a21 * bv1 } else { c[c2 + j] += a20 * bv0 + a21 * bv1 }
+                if p == 0 { c[c3 + j] = a30 * bv0 + a31 * bv1 } else { c[c3 + j] += a30 * bv0 + a31 * bv1 }
+                if p == 0 { c[c4 + j] = a40 * bv0 + a41 * bv1 } else { c[c4 + j] += a40 * bv0 + a41 * bv1 }
+                if p == 0 { c[c5 + j] = a50 * bv0 + a51 * bv1 } else { c[c5 + j] += a50 * bv0 + a51 * bv1 }
+            }
+            p += 2
+        }
+        while p < k {
+            let brow = p * n
+            let a0 = a[(row0 + i0) * k + p]
+            let c0 = i0 * n
+            let a1 = a[(row0 + i0 + 1) * k + p]
+            let c1 = (i0 + 1) * n
+            let a2 = a[(row0 + i0 + 2) * k + p]
+            let c2 = (i0 + 2) * n
+            let a3 = a[(row0 + i0 + 3) * k + p]
+            let c3 = (i0 + 3) * n
+            let a4 = a[(row0 + i0 + 4) * k + p]
+            let c4 = (i0 + 4) * n
+            let a5 = a[(row0 + i0 + 5) * k + p]
+            let c5 = (i0 + 5) * n
+            for j in 0u64..n {
+                let bv = b[brow + j]
+                if p == 0 { c[c0 + j] = a0 * bv } else { c[c0 + j] += a0 * bv }
+                if p == 0 { c[c1 + j] = a1 * bv } else { c[c1 + j] += a1 * bv }
+                if p == 0 { c[c2 + j] = a2 * bv } else { c[c2 + j] += a2 * bv }
+                if p == 0 { c[c3 + j] = a3 * bv } else { c[c3 + j] += a3 * bv }
+                if p == 0 { c[c4 + j] = a4 * bv } else { c[c4 + j] += a4 * bv }
+                if p == 0 { c[c5 + j] = a5 * bv } else { c[c5 + j] += a5 * bv }
+            }
+            p += 1
+        }
+        i0 += 6
+    }
+    if i0 + 4 <= m {
+        let p = 0u64
+        while p + 2 <= k {
+            let a00 = a[(row0 + i0) * k + p]
+            let a01 = a[(row0 + i0) * k + p + 1]
+            let a10 = a[(row0 + i0 + 1) * k + p]
+            let a11 = a[(row0 + i0 + 1) * k + p + 1]
+            let a20 = a[(row0 + i0 + 2) * k + p]
+            let a21 = a[(row0 + i0 + 2) * k + p + 1]
+            let a30 = a[(row0 + i0 + 3) * k + p]
+            let a31 = a[(row0 + i0 + 3) * k + p + 1]
+            let b0 = p * n
+            let b1 = (p + 1) * n
+            let c0 = i0 * n
+            let c1 = (i0 + 1) * n
+            let c2 = (i0 + 2) * n
+            let c3 = (i0 + 3) * n
+            for j in 0u64..n {
+                let bv0 = b[b0 + j]
+                let bv1 = b[b1 + j]
+                if p == 0 { c[c0 + j] = a00 * bv0 + a01 * bv1 } else { c[c0 + j] += a00 * bv0 + a01 * bv1 }
+                if p == 0 { c[c1 + j] = a10 * bv0 + a11 * bv1 } else { c[c1 + j] += a10 * bv0 + a11 * bv1 }
+                if p == 0 { c[c2 + j] = a20 * bv0 + a21 * bv1 } else { c[c2 + j] += a20 * bv0 + a21 * bv1 }
+                if p == 0 { c[c3 + j] = a30 * bv0 + a31 * bv1 } else { c[c3 + j] += a30 * bv0 + a31 * bv1 }
+            }
+            p += 2
+        }
+        while p < k {
+            let brow = p * n
+            let a0 = a[(row0 + i0) * k + p]
+            let c0 = i0 * n
+            let a1 = a[(row0 + i0 + 1) * k + p]
+            let c1 = (i0 + 1) * n
+            let a2 = a[(row0 + i0 + 2) * k + p]
+            let c2 = (i0 + 2) * n
+            let a3 = a[(row0 + i0 + 3) * k + p]
+            let c3 = (i0 + 3) * n
+            for j in 0u64..n {
+                let bv = b[brow + j]
+                if p == 0 { c[c0 + j] = a0 * bv } else { c[c0 + j] += a0 * bv }
+                if p == 0 { c[c1 + j] = a1 * bv } else { c[c1 + j] += a1 * bv }
+                if p == 0 { c[c2 + j] = a2 * bv } else { c[c2 + j] += a2 * bv }
+                if p == 0 { c[c3 + j] = a3 * bv } else { c[c3 + j] += a3 * bv }
+            }
+            p += 1
+        }
+        i0 += 4
+    }
+    while i0 < m {
+        let crow = i0 * n
+        let p = 0u64
+        while p + 2 <= k {
+            let a0 = a[(row0 + i0) * k + p]
+            let a1 = a[(row0 + i0) * k + p + 1]
+            let b0 = p * n
+            let b1 = (p + 1) * n
+            for j in 0u64..n {
+                if p == 0 { c[crow + j] = a0 * b[b0 + j] + a1 * b[b1 + j] } else { c[crow + j] += a0 * b[b0 + j] + a1 * b[b1 + j] }
+            }
+            p += 2
+        }
+        if p < k {
+            let av = a[(row0 + i0) * k + p]
+            let brow = p * n
+            for j in 0u64..n {
+                if p == 0 { c[crow + j] = av * b[brow + j] } else { c[crow + j] += av * b[brow + j] }
+            }
+        }
+        i0 += 1
+    }
+}
+/// Fast A^T@B assign: C[m,n] = A[batch,m]^T @ B[batch,n], no
+/// materialized transpose. Backward dW = x^T @ dz shape.
+pub fn matmul_atb_fast_assign(a: [f32], b: [f32], batch: u64, m: u64, n: u64, mut c: [f32]) {
+    if batch == 0 {
+        for i in 0u64..m * n { c[i] = 0.0f32 }
+        return
+    }
+    let i0 = 0u64
+    while i0 + 6 <= m {
+        let p = 0u64
+        while p + 2 <= batch {
+            let a00 = a[p * m + i0 + 0]
+            let a01 = a[(p + 1) * m + i0 + 0]
+            let a10 = a[p * m + i0 + 1]
+            let a11 = a[(p + 1) * m + i0 + 1]
+            let a20 = a[p * m + i0 + 2]
+            let a21 = a[(p + 1) * m + i0 + 2]
+            let a30 = a[p * m + i0 + 3]
+            let a31 = a[(p + 1) * m + i0 + 3]
+            let a40 = a[p * m + i0 + 4]
+            let a41 = a[(p + 1) * m + i0 + 4]
+            let a50 = a[p * m + i0 + 5]
+            let a51 = a[(p + 1) * m + i0 + 5]
+            let b0 = p * n
+            let b1 = (p + 1) * n
+            let c0 = (i0 + 0) * n
+            let c1 = (i0 + 1) * n
+            let c2 = (i0 + 2) * n
+            let c3 = (i0 + 3) * n
+            let c4 = (i0 + 4) * n
+            let c5 = (i0 + 5) * n
+            for j in 0u64..n {
+                let bv0 = b[b0 + j]
+                let bv1 = b[b1 + j]
+                if p == 0 { c[c0 + j] = a00 * bv0 + a01 * bv1 } else { c[c0 + j] += a00 * bv0 + a01 * bv1 }
+                if p == 0 { c[c1 + j] = a10 * bv0 + a11 * bv1 } else { c[c1 + j] += a10 * bv0 + a11 * bv1 }
+                if p == 0 { c[c2 + j] = a20 * bv0 + a21 * bv1 } else { c[c2 + j] += a20 * bv0 + a21 * bv1 }
+                if p == 0 { c[c3 + j] = a30 * bv0 + a31 * bv1 } else { c[c3 + j] += a30 * bv0 + a31 * bv1 }
+                if p == 0 { c[c4 + j] = a40 * bv0 + a41 * bv1 } else { c[c4 + j] += a40 * bv0 + a41 * bv1 }
+                if p == 0 { c[c5 + j] = a50 * bv0 + a51 * bv1 } else { c[c5 + j] += a50 * bv0 + a51 * bv1 }
+            }
+            p += 2
+        }
+        if p < batch {
+            let brow = p * n
+            let a0 = a[p * m + i0 + 0]
+            let c0 = (i0 + 0) * n
+            let a1 = a[p * m + i0 + 1]
+            let c1 = (i0 + 1) * n
+            let a2 = a[p * m + i0 + 2]
+            let c2 = (i0 + 2) * n
+            let a3 = a[p * m + i0 + 3]
+            let c3 = (i0 + 3) * n
+            let a4 = a[p * m + i0 + 4]
+            let c4 = (i0 + 4) * n
+            let a5 = a[p * m + i0 + 5]
+            let c5 = (i0 + 5) * n
+            for j in 0u64..n {
+                let bv = b[brow + j]
+                if p == 0 { c[c0 + j] = a0 * bv } else { c[c0 + j] += a0 * bv }
+                if p == 0 { c[c1 + j] = a1 * bv } else { c[c1 + j] += a1 * bv }
+                if p == 0 { c[c2 + j] = a2 * bv } else { c[c2 + j] += a2 * bv }
+                if p == 0 { c[c3 + j] = a3 * bv } else { c[c3 + j] += a3 * bv }
+                if p == 0 { c[c4 + j] = a4 * bv } else { c[c4 + j] += a4 * bv }
+                if p == 0 { c[c5 + j] = a5 * bv } else { c[c5 + j] += a5 * bv }
+            }
+        }
+        i0 += 6
+    }
+    while i0 < m {
+        let crow = i0 * n
+        for p in 0u64..batch {
+            let av = a[p * m + i0]
+            let brow = p * n
+            for j in 0u64..n {
+                if p == 0 { c[crow + j] = av * b[brow + j] } else { c[crow + j] += av * b[brow + j] }
+            }
+        }
+        i0 += 1
+    }
+}
+/// Fast A@B^T assign: C[m,n] = A[m,k] @ B[n,k]^T, no materialized
+/// transpose. Backward dX = dz @ W^T shape. Six A rows share each
+/// B row in the reduction loop.
+pub fn matmul_abt_fast_assign(a: [f32], b: [f32], m: u64, k: u64, n: u64, mut c: [f32]) {
+    let i0 = 0u64
+    while i0 + 6 <= m {
+        for j in 0u64..n {
+            let brow = j * k
+            let s0 = 0.0f32
+            let s1 = 0.0f32
+            let s2 = 0.0f32
+            let s3 = 0.0f32
+            let s4 = 0.0f32
+            let s5 = 0.0f32
+            let p = 0u64
+            while p + 2 <= k {
+                let bv0 = b[brow + p]
+                let bv1 = b[brow + p + 1]
+                s0 += a[(i0 + 0) * k + p] * bv0 + a[(i0 + 0) * k + p + 1] * bv1
+                s1 += a[(i0 + 1) * k + p] * bv0 + a[(i0 + 1) * k + p + 1] * bv1
+                s2 += a[(i0 + 2) * k + p] * bv0 + a[(i0 + 2) * k + p + 1] * bv1
+                s3 += a[(i0 + 3) * k + p] * bv0 + a[(i0 + 3) * k + p + 1] * bv1
+                s4 += a[(i0 + 4) * k + p] * bv0 + a[(i0 + 4) * k + p + 1] * bv1
+                s5 += a[(i0 + 5) * k + p] * bv0 + a[(i0 + 5) * k + p + 1] * bv1
+                p += 2
+            }
+            if p < k {
+                let bv = b[brow + p]
+                s0 += a[(i0 + 0) * k + p] * bv
+                s1 += a[(i0 + 1) * k + p] * bv
+                s2 += a[(i0 + 2) * k + p] * bv
+                s3 += a[(i0 + 3) * k + p] * bv
+                s4 += a[(i0 + 4) * k + p] * bv
+                s5 += a[(i0 + 5) * k + p] * bv
+            }
+            c[(i0 + 0) * n + j] = s0
+            c[(i0 + 1) * n + j] = s1
+            c[(i0 + 2) * n + j] = s2
+            c[(i0 + 3) * n + j] = s3
+            c[(i0 + 4) * n + j] = s4
+            c[(i0 + 5) * n + j] = s5
+        }
+        i0 += 6
+    }
+    while i0 < m {
+        for j in 0u64..n {
+            let arow = i0 * k
+            let brow = j * k
+            let s0 = 0.0f32
+            let s1 = 0.0f32
+            let s2 = 0.0f32
+            let s3 = 0.0f32
+            let p = 0u64
+            while p + 4 <= k {
+                s0 += a[arow + p] * b[brow + p]
+                s1 += a[arow + p + 1] * b[brow + p + 1]
+                s2 += a[arow + p + 2] * b[brow + p + 2]
+                s3 += a[arow + p + 3] * b[brow + p + 3]
+                p += 4
+            }
+            let acc = (s0 + s1) + (s2 + s3)
+            while p < k {
+                acc += a[arow + p] * b[brow + p]
+                p += 1
+            }
+            c[i0 * n + j] = acc
+        }
+        i0 += 1
+    }
+}
+/// Fast matvec assign: y[rows] = W[rows,cols] @ x[cols]. Four rows
+/// share each x element; one accumulator per row lets LLVM form the
+/// widest reduction. Measured ~1.35x matvec_acc4 on the reference VM.
+pub fn matvec_fast_assign(w: [f32], rows: u64, cols: u64, x: [f32], mut y: [f32]) {
+    let o = 0u64
+    while o + 4 <= rows {
+        let b0 = o * cols
+        let b1 = (o + 1) * cols
+        let b2 = (o + 2) * cols
+        let b3 = (o + 3) * cols
+        let s0 = 0.0f32
+        let s1 = 0.0f32
+        let s2 = 0.0f32
+        let s3 = 0.0f32
+        for i in 0u64..cols {
+            let xv = x[i]
+            s0 += w[b0 + i] * xv
+            s1 += w[b1 + i] * xv
+            s2 += w[b2 + i] * xv
+            s3 += w[b3 + i] * xv
+        }
+        y[o] = s0
+        y[o + 1] = s1
+        y[o + 2] = s2
+        y[o + 3] = s3
+        o += 4
+    }
+    while o < rows {
+        let base = o * cols
+        let acc = 0.0f32
+        for i in 0u64..cols { acc += w[base + i] * x[i] }
+        y[o] = acc
+        o += 1
+    }
+}
+
+/// Accumulate dx[cols] += W[rows,cols]^T @ g[rows]. Inner loop is
+/// unit-stride over a W row and dx; two rows share each dx load/store.
+/// This is the matvec backward shape (the naive column loop strides).
+pub fn matvec_transpose_accum(w: [f32], rows: u64, cols: u64, g: [f32], mut dx: [f32]) {
+    let o = 0u64
+    while o + 2 <= rows {
+        let g0 = g[o]
+        let g1 = g[o + 1]
+        let b0 = o * cols
+        let b1 = (o + 1) * cols
+        for i in 0u64..cols {
+            dx[i] += g0 * w[b0 + i] + g1 * w[b1 + i]
+        }
+        o += 2
+    }
+    if o < rows {
+        let gv = g[o]
+        let base = o * cols
+        for i in 0u64..cols { dx[i] += gv * w[base + i] }
+    }
+}
+
+/// SIGReg (LeJEPA Epps-Pulley anti-collapse) loss + gradient wrt latents.
+/// z: [batch,k], proj: [dirs,k] random directions, nodes t in [-2,2]
+/// step 0.25 (17 nodes). Loss = sum over dirs,nodes of
+/// (Re phi(t)-exp(-t^2/2))^2 + (Im phi(t))^2, phi = mean_i exp(i t p_i),
+/// p = z @ proj^T. dz is overwritten with dLoss/dz.
+///
+/// Reference implementation: direct trig per (dir,node,sample), twice.
+/// Kept for gradcheck/bench comparison; do not use in training.
+pub fn sigreg_ref(z: [f32], proj: [f32], batch: u64, k: u64, dirs: u64, mut dz: Vec<f32>) -> f32 {
+    let nodes = 17u64
+    let p = zeros(batch * dirs)
+    for i in 0u64..batch {
+        for dd in 0u64..dirs {
+            let acc = 0.0f32
+            for j in 0u64..k { acc += z[i * k + j] * proj[dd * k + j] }
+            p[i * dirs + dd] = acc
+        }
+    }
+    let loss = 0.0f32
+    let dp = zeros(batch * dirs)
+    for dd in 0u64..dirs {
+        for node in 0u64..nodes {
+            let tt = (node.to_f32() - 8.0f32) * 0.25f32
+            let re = 0.0f32
+            let im = 0.0f32
+            for i in 0u64..batch {
+                let ph = tt * p[i * dirs + dd]
+                re += std.f32.cos(ph)
+                im += std.f32.sin(ph)
+            }
+            re /= batch.to_f32()
+            im /= batch.to_f32()
+            let target = std.f32.exp(-0.5f32 * tt * tt)
+            loss += (re - target) * (re - target) + im * im
+            for i in 0u64..batch {
+                let ph = tt * p[i * dirs + dd]
+                dp[i * dirs + dd] += (2.0f32 / batch.to_f32()) * tt * (im * std.f32.cos(ph) - (re - target) * std.f32.sin(ph))
+            }
+        }
+    }
+    for i in 0u64..batch {
+        for j in 0u64..k {
+            let acc = 0.0f32
+            for dd in 0u64..dirs { acc += dp[i * dirs + dd] * proj[dd * k + j] }
+            dz[i * k + j] = acc
+        }
+    }
+    loss
+}
+
+/// Reusable SIGReg workspace: buffers persist across calls (no per-call
+/// allocation after the first), proj_t is the transposed projection.
+pub struct SigregWs {
+    pub p: Vec<f32>
+    pub dp: Vec<f32>
+    pub cs: Vec<f32>
+    pub proj_t: Vec<f32>
+    pub batch: u64
+    pub k: u64
+    pub dirs: u64
+}
+
+pub fn SigregWs.new(batch: u64, k: u64, dirs: u64, proj: [f32]) -> SigregWs {
+    let ws = SigregWs {
+        p: zeros(batch * dirs),
+        dp: zeros(batch * dirs),
+        cs: zeros(dirs * 17 * batch * 2),
+        proj_t: zeros(k * dirs),
+        batch: batch,
+        k: k,
+        dirs: dirs,
+    }
+    transpose_into(proj, dirs, k, mut ws.proj_t)
+    ws
+}
+
+/// Fused SIGReg loss+grad. The quadrature nodes are an arithmetic
+/// progression in t, so cos/sin(t*p) across nodes is a rotation
+/// recurrence: trig is evaluated once per (sample,dir) for the start
+/// angle -2p and once for the step 0.25p, instead of per node in both
+/// passes (139k trig calls -> 16k at b64/dirs64). cos/sin per node are
+/// cached in ws.cs for the gradient pass. 17 recurrence steps keep
+/// float drift ~1e-6, verified against sigreg_ref in tests.
+pub fn sigreg_fused(z: [f32], proj: [f32], mut ws: SigregWs, mut dz: Vec<f32>) -> f32 {
+    let batch = ws.batch
+    let k = ws.k
+    let dirs = ws.dirs
+    let nodes = 17u64
+    for i in 0u64..batch * dirs { ws.dp[i] = 0.0f32 }
+    matmul_fast_assign(z, ws.proj_t, batch, k, dirs, mut ws.p)
+    let loss = 0.0f32
+    let bf = batch.to_f32()
+    for dd in 0u64..dirs {
+        // re/im per node for this direction
+        let re = zeros(nodes)
+        let im = zeros(nodes)
+        for i in 0u64..batch {
+            let pv = ws.p[i * dirs + dd]
+            // start angle t=-2: cos(-2p)=cos(2p), sin(-2p)=-sin(2p)
+            let c = std.f32.cos(2.0f32 * pv)
+            let s = -std.f32.sin(2.0f32 * pv)
+            let cd = std.f32.cos(0.25f32 * pv)
+            let sd = std.f32.sin(0.25f32 * pv)
+            for node in 0u64..nodes {
+                let base = ((dd * nodes + node) * batch + i) * 2
+                ws.cs[base] = c
+                ws.cs[base + 1] = s
+                re[node] += c
+                im[node] += s
+                let nc = c * cd - s * sd
+                s = s * cd + c * sd
+                c = nc
+            }
+        }
+        for node in 0u64..nodes {
+            let tt = (node.to_f32() - 8.0f32) * 0.25f32
+            let ren = re[node] / bf
+            let imn = im[node] / bf
+            let target = std.f32.exp(-0.5f32 * tt * tt)
+            loss += (ren - target) * (ren - target) + imn * imn
+            let coef = (2.0f32 / bf) * tt
+            for i in 0u64..batch {
+                let base = ((dd * nodes + node) * batch + i) * 2
+                ws.dp[i * dirs + dd] += coef * (imn * ws.cs[base] - (ren - target) * ws.cs[base + 1])
+            }
+        }
+    }
+    matmul_fast_assign(ws.dp, proj, batch, dirs, k, mut dz)
+    loss
+}

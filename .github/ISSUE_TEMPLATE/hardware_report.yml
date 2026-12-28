@@ -1,0 +1,26 @@
+name: Hardware report
+description: Standard benchmark report from a new CPU/OS/toolchain combination.
+title: "[hardware] "
+labels: [hardware]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Run `./scripts/bench.sh quick` (or `full`), review the generated
+        report for private hostnames/paths, fill in power/virtualization/
+        load notes, then paste it below. See `docs/hardware-testing.md`.
+  - type: textarea
+    id: report
+    attributes:
+      label: Hardware report
+      description: Paste the full benchmark-report.md contents.
+      render: markdown
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Power mode, virtualization/CPU quota, background load, repeat-run variance, anything surprising.
+    validations:
+      required: false

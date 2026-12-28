@@ -1,0 +1,33 @@
+name: Install pinned Blood
+description: Install Blood 0.0.25 with the official installer from a pinned commit.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Clang on Linux
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y clang
+        clang --version
+
+    - name: Download and run pinned Blood installer
+      shell: bash
+      env:
+        # Blood v0.0.25 release commit. The installer verifies the release
+        # archive SHA-256 before extracting it.
+        BLOOD_INSTALLER_COMMIT: 427981f4d5a53da52eaa1f70b75170bd23c2de46
+        BLOOD_VERSION: 0.0.25
+      run: |
+        curl -fsSL \
+          "https://raw.githubusercontent.com/anomalyco/blood/${BLOOD_INSTALLER_COMMIT}/tools/install/install.sh" \
+          -o "${RUNNER_TEMP}/blood-install.sh"
+        sh "${RUNNER_TEMP}/blood-install.sh" --version "${BLOOD_VERSION}"
+        echo "${HOME}/.blood/bin" >> "${GITHUB_PATH}"
+
+    - name: Verify Blood version
+      shell: bash
+      run: |
+        blood --version
+        blood --version | grep -E '^blood 0\.0\.22( |$)'

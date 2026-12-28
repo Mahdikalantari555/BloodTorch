@@ -1,0 +1,345 @@
+namespace bloodtorch
+
+priv fn approx(a: f32, b: f32, tol: f32) -> bool {
+    let d = if a > b { a - b } else { b - a }
+    d < tol
+}
+
+test "matmul kernels agree" {
+    let rng = std.rand.seeded(3)
+    let m = 17u64
+    let k = 13u64
+    let n = 19u64
+    let a = zeros(m * k)
+    let b = zeros(k * n)
+    for i in 0u64..m * k { a[i] = rng.normal_f32() }
+    for i in 0u64..k * n { b[i] = rng.normal_f32() }
+    let c1 = matmul_ijk(a, b, m, k, n)
+    let c2 = matmul_ikj(a, b, m, k, n)
+    let c3 = matmul_blocked(a, b, m, k, n)
+    for i in 0u64..m * n {
+        assert approx(c1[i], c2[i], 1.0e-4f32)
+        assert approx(c1[i], c3[i], 1.0e-4f32)
+    }
+}
+
+test "softmax rows sum to one" {
+    let t = Tape.new()
+    let x = t.tensor([1.0f32, 2.0f32, 3.0f32, -1.0f32, 0.0f32, 1.0f32], [2u64, 3u64], true)
+    let y = t.softmax(x)
+    assert approx(t.tensors[y].data[0] + t.tensors[y].data[1] + t.tensors[y].data[2], 1.0f32, 1.0e-6f32)
+    assert approx(t.tensors[y].data[3] + t.tensors[y].data[4] + t.tensors[y].data[5], 1.0f32, 1.0e-6f32)
+}
+
+/// Composite loss used for numeric gradcheck:
+/// embedding -> rmsnorm -> matmul -> gelu -> add_bias -> cross_entropy,
+/// plus a silu/mul branch. Returns (loss, grads of w, gain, proj, bias).
+priv fn composite(move w: Vec<f32>, move gain: Vec<f32>, move proj: Vec<f32>, move bias: Vec<f32>, backward: bool) -> (f32, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+    let t = Tape.new()
+    let wid = t.tensor(w, [8u64, 4u64], true)
+    let gid = t.tensor(gain, [4u64], true)
+    let pid = t.tensor(proj, [4u64, 3u64], true)
+    let bid = t.tensor(bias, [3u64], true)
+    let e = t.embedding(wid, [1u64, 3u64, 3u64, 7u64])
+    let normed = t.rmsnorm(e, gid)
+    let h = t.matmul(normed, pid)
+    let act = t.gelu(h)
+    let biased = t.add_bias(act, bid)
+    let loss = t.cross_entropy(biased, [0u64, 2u64, 1u64, 2u64])
+    if backward { t.backward(loss) }
+    (t.tensors[loss].data[0], t.tensors[wid].grad.clone(), t.tensors[gid].grad.clone(), t.tensors[pid].grad.clone(), t.tensors[bid].grad.clone())
+}
+
+test "autograd gradcheck composite" {
+    let rng = std.rand.seeded(11)
+    let w = zeros(32)
+    let gain = filled(4, 1.0f32)
+    let proj = zeros(12)
+    let bias = zeros(3)
+    for i in 0u64..32 { w[i] = rng.normal_f32() * 0.5f32 }
+    for i in 0u64..12 { proj[i] = rng.normal_f32() * 0.5f32 }
+    for i in 0u64..3 { bias[i] = rng.normal_f32() * 0.1f32 }
+    let (_l, gw, gg, gp, gb) = composite(w.clone(), gain.clone(), proj.clone(), bias.clone(), true)
+    let eps = 0.001f32
+    let worst = 0.0f32
+    // check a sample of entries in each param
+    let checks: Vec<u64> = [0u64, 5u64, 13u64, 27u64, 31u64]
+    for ci in 0u64..checks.len() {
+        let i = checks[ci]
+        let wp = w.clone()
+        wp[i] += eps
+        let wm = w.clone()
+        wm[i] -= eps
+        let (lp, _a, _b, _c, _d) = composite(wp, gain.clone(), proj.clone(), bias.clone(), false)
+        let (lm, _a2, _b2, _c2, _d2) = composite(wm, gain.clone(), proj.clone(), bias.clone(), false)
+        let num = (lp - lm) / (2.0f32 * eps)
+        let d = if num > gw[i] { num - gw[i] } else { gw[i] - num }
+        if d > worst { worst = d }
+    }
+    for i in 0u64..4 {
+        let gp2 = gain.clone()
+        gp2[i] += eps
+        let gm2 = gain.clone()
+        gm2[i] -= eps
+        let (lp, _a, _b, _c, _d) = composite(w.clone(), gp2, proj.clone(), bias.clone(), false)
+        let (lm, _a2, _b2, _c2, _d2) = composite(w.clone(), gm2, proj.clone(), bias.clone(), false)
+        let num = (lp - lm) / (2.0f32 * eps)
+        let d = if num > gg[i] { num - gg[i] } else { gg[i] - num }
+        if d > worst { worst = d }
+    }
+    for i in 0u64..12 {
+        let pp = proj.clone()
+        pp[i] += eps
+        let pm = proj.clone()
+        pm[i] -= eps
+        let (lp, _a, _b, _c, _d) = composite(w.clone(), gain.clone(), pp, bias.clone(), false)
+        let (lm, _a2, _b2, _c2, _d2) = composite(w.clone(), gain.clone(), pm, bias.clone(), false)
+        let num = (lp - lm) / (2.0f32 * eps)
+        let d = if num > gp[i] { num - gp[i] } else { gp[i] - num }
+        if d > worst { worst = d }
+    }
+    for i in 0u64..3 {
+        let bp = bias.clone()
+        bp[i] += eps
+        let bm = bias.clone()
+        bm[i] -= eps
+        let (lp, _a, _b, _c, _d) = composite(w.clone(), gain.clone(), proj.clone(), bp, false)
+        let (lm, _a2, _b2, _c2, _d2) = composite(w.clone(), gain.clone(), proj.clone(), bm, false)
+        let num = (lp - lm) / (2.0f32 * eps)
+        let d = if num > gb[i] { num - gb[i] } else { gb[i] - num }
+        if d > worst { worst = d }
+    }
+    assert worst < 0.01f32
+}
+
+priv fn ln_loss(move x: Vec<f32>, move gain: Vec<f32>, backward: bool) -> (f32, Vec<f32>, Vec<f32>) {
+    let t = Tape.new()
+    let xid = t.tensor(x, [2u64, 4u64], true)
+    let gid = t.tensor(gain, [4u64], true)
+    let n = t.layernorm(xid, gid)
+    let s = t.silu(n)
+    let sq = t.mul(s, s)
+    let loss = t.sum(sq)
+    if backward { t.backward(loss) }
+    (t.tensors[loss].data[0], t.tensors[xid].grad.clone(), t.tensors[gid].grad.clone())
+}
+
+test "layernorm and silu gradcheck" {
+    let x: Vec<f32> = [0.5f32, -1.2f32, 2.0f32, 0.1f32, -0.3f32, 0.9f32, -2.0f32, 1.4f32]
+    let gain: Vec<f32> = [1.0f32, 0.8f32, 1.2f32, 0.9f32]
+    let (_l, gx, gg) = ln_loss(x.clone(), gain.clone(), true)
+    let eps = 0.001f32
+    for i in 0u64..8 {
+        let xp = x.clone()
+        xp[i] += eps
+        let xm = x.clone()
+        xm[i] -= eps
+        let (lp, _a, _b) = ln_loss(xp, gain.clone(), false)
+        let (lm, _a2, _b2) = ln_loss(xm, gain.clone(), false)
+        assert approx((lp - lm) / (2.0f32 * eps), gx[i], 0.01f32)
+    }
+    for i in 0u64..4 {
+        let gp = gain.clone()
+        gp[i] += eps
+        let gm = gain.clone()
+        gm[i] -= eps
+        let (lp, _a, _b) = ln_loss(x.clone(), gp, false)
+        let (lm, _a2, _b2) = ln_loss(x.clone(), gm, false)
+        assert approx((lp - lm) / (2.0f32 * eps), gg[i], 0.01f32)
+    }
+}
+
+test "adam training reduces mlp loss" {
+    let rng = std.rand.seeded(5)
+    let batch = 16u64
+    let din = 8u64
+    let hid = 32u64
+    let dout = 3u64
+    let xdata = zeros(batch * din)
+    for i in 0u64..batch * din { xdata[i] = rng.normal_f32() }
+    let targets: Vec<u64> = []
+    for r in 0u64..batch { targets.push(if xdata[r * din] > 0.5f32 { 0u64 } else if xdata[r * din] < -0.5f32 { 2u64 } else { 1u64 }) }
+    let w1 = zeros(din * hid)
+    let b1 = zeros(hid)
+    let w2 = zeros(hid * dout)
+    let b2 = zeros(dout)
+    for i in 0u64..din * hid { w1[i] = rng.normal_f32() * 0.3f32 }
+    for i in 0u64..hid * dout { w2[i] = rng.normal_f32() * 0.3f32 }
+    let opt = Adam.new(din * hid + hid + hid * dout + dout)
+    let first = 0.0f32
+    let last = 0.0f32
+    for step in 0u64..60 {
+        let t = Tape.new()
+        let xid = t.tensor(xdata.clone(), [batch, din], false)
+        let w1id = t.tensor(w1.clone(), [din, hid], true)
+        let b1id = t.tensor(b1.clone(), [hid], true)
+        let w2id = t.tensor(w2.clone(), [hid, dout], true)
+        let b2id = t.tensor(b2.clone(), [dout], true)
+        let h = t.add_bias(t.matmul(xid, w1id), b1id)
+        let act = t.gelu(h)
+        let logits = t.add_bias(t.matmul(act, w2id), b2id)
+        let loss = t.cross_entropy(logits, targets.clone())
+        if step == 0 { first = t.tensors[loss].data[0] }
+        last = t.tensors[loss].data[0]
+        t.backward(loss)
+        opt.update(mut t, [w1id, b1id, w2id, b2id], 0.01f32)
+        w1 = t.tensors[w1id].data.clone()
+        b1 = t.tensors[b1id].data.clone()
+        w2 = t.tensors[w2id].data.clone()
+        b2 = t.tensors[b2id].data.clone()
+    }
+    assert last < first * 0.5f32
+}
+
+test "fast kernels agree on remainder shapes" {
+    // Shapes chosen to hit every remainder path: m not multiple of 6/4,
+    // k odd, n small; batch/rows not multiple of the register blocks.
+    let rng = std.rand.seeded(41)
+    let m = 17u64
+    let k = 13u64
+    let n = 11u64
+    let a = zeros(m * k)
+    let b = zeros(k * n)
+    for i in 0u64..m * k { a[i] = rng.normal_f32() }
+    for i in 0u64..k * n { b[i] = rng.normal_f32() }
+    let expect = matmul_ikj(a, b, m, k, n)
+    let got = filled(m * n, 9.0f32)
+    matmul_fast_assign(a, b, m, k, n, mut got)
+    for i in 0u64..m * n { assert approx(got[i], expect[i], 1.0e-4f32) }
+
+    // A^T@B: A[batch,m], B[batch,n]
+    let batch = 7u64
+    let a2 = zeros(batch * m)
+    let b2 = zeros(batch * n)
+    for i in 0u64..batch * m { a2[i] = rng.normal_f32() }
+    for i in 0u64..batch * n { b2[i] = rng.normal_f32() }
+    let got2 = filled(m * n, 9.0f32)
+    matmul_atb_fast_assign(a2, b2, batch, m, n, mut got2)
+    for i in 0u64..m {
+        for j in 0u64..n {
+            let acc = 0.0f32
+            for p in 0u64..batch { acc += a2[p * m + i] * b2[p * n + j] }
+            assert approx(got2[i * n + j], acc, 1.0e-4f32)
+        }
+    }
+
+    // A@B^T: A[m,k], B[n,k]
+    let b3 = zeros(n * k)
+    for i in 0u64..n * k { b3[i] = rng.normal_f32() }
+    let got3 = filled(m * n, 9.0f32)
+    matmul_abt_fast_assign(a, b3, m, k, n, mut got3)
+    for i in 0u64..m {
+        for j in 0u64..n {
+            let acc = 0.0f32
+            for p in 0u64..k { acc += a[i * k + p] * b3[j * k + p] }
+            assert approx(got3[i * n + j], acc, 1.0e-4f32)
+        }
+    }
+
+    // matvec + transpose accumulate, rows/cols not multiples of blocks
+    let rows = 13u64
+    let cols = 9u64
+    let w = zeros(rows * cols)
+    let x = zeros(cols)
+    let g = zeros(rows)
+    for i in 0u64..rows * cols { w[i] = rng.normal_f32() }
+    for i in 0u64..cols { x[i] = rng.normal_f32() }
+    for i in 0u64..rows { g[i] = rng.normal_f32() }
+    let y = filled(rows, 9.0f32)
+    matvec_fast_assign(w, rows, cols, x, mut y)
+    for o in 0u64..rows {
+        let acc = 0.0f32
+        for i in 0u64..cols { acc += w[o * cols + i] * x[i] }
+        assert approx(y[o], acc, 1.0e-4f32)
+    }
+    let dx = filled(cols, 1.0f32)
+    matvec_transpose_accum(w, rows, cols, g, mut dx)
+    for i in 0u64..cols {
+        let acc = 1.0f32
+        for o in 0u64..rows { acc += w[o * cols + i] * g[o] }
+        assert approx(dx[i], acc, 1.0e-4f32)
+    }
+}
+
+priv fn new_ops_loss(move a: Vec<f32>, move b: Vec<f32>, backward: bool) -> (f32, Vec<f32>, Vec<f32>) {
+    let t = Tape.new()
+    let aid = t.tensor(a, [3u64, 4u64], true)
+    let bid = t.tensor(b, [4u64], true)
+    let d = t.div(aid, bid)
+    let e = t.exp(t.scale(d, 0.25f32))
+    let l = t.log(t.add(e, t.tensor(filled(1, 1.5f32), [1u64], false)))
+    let s = t.sqrt(t.mul(l, l))
+    let th = t.tanh(s)
+    let loss = t.mean(th)
+    if backward { t.backward(loss) }
+    (t.tensors[loss].data[0], t.tensors[aid].grad.clone(), t.tensors[bid].grad.clone())
+}
+
+test "broadcast binary and unary ops gradcheck" {
+    let rng = std.rand.seeded(7)
+    let a = zeros(12)
+    let b = zeros(4)
+    for i in 0u64..12 { a[i] = 0.5f32 + rng.normal_f32() * 0.3f32 }
+    for i in 0u64..4 { b[i] = 1.0f32 + rng.normal_f32() * 0.2f32 }
+    let (_l, ga, gb) = new_ops_loss(a.clone(), b.clone(), true)
+    let eps = 0.001f32
+    let worst = 0.0f32
+    for i in 0u64..12 {
+        let ap = a.clone()
+        ap[i] += eps
+        let am = a.clone()
+        am[i] -= eps
+        let (lp, _x, _y) = new_ops_loss(ap, b.clone(), false)
+        let (lm, _x2, _y2) = new_ops_loss(am, b.clone(), false)
+        let num = (lp - lm) / (2.0f32 * eps)
+        let d = if num > ga[i] { num - ga[i] } else { ga[i] - num }
+        if d > worst { worst = d }
+    }
+    for i in 0u64..4 {
+        let bp = b.clone()
+        bp[i] += eps
+        let bm = b.clone()
+        bm[i] -= eps
+        let (lp, _x, _y) = new_ops_loss(a.clone(), bp, false)
+        let (lm, _x2, _y2) = new_ops_loss(a.clone(), bm, false)
+        let num = (lp - lm) / (2.0f32 * eps)
+        let d = if num > gb[i] { num - gb[i] } else { gb[i] - num }
+        if d > worst { worst = d }
+    }
+    assert worst < 0.01f32
+}
+
+priv fn attn_run(move x: Vec<f32>) -> Vec<f32> {
+    let t = Tape.new()
+    let xid = t.tensor(x, [4u64, 3u64], true)
+    let y = t.attention(xid, xid, xid, true)
+    t.tensors[y].data.clone()
+}
+
+test "causal attention ignores future tokens" {
+    let rng = std.rand.seeded(9)
+    let x = zeros(12)
+    for i in 0u64..12 { x[i] = rng.normal_f32() }
+    let y1 = attn_run(x.clone())
+    let x2 = x.clone()
+    for i in 9u64..12 { x2[i] = 100.0f32 }
+    let y2 = attn_run(x2)
+    // First three rows cannot see the changed fourth token.
+    for i in 0u64..9 { assert approx(y1[i], y2[i], 1.0e-5f32) }
+}
+
+test "adamw and grad clipping" {
+    let m = Module.new()
+    let w = m.param([1.0f32, -2.0f32], [2u64])
+    m.finalize()
+    m.begin_step()
+    let sq = m.tape.mul(w, w)
+    let loss = m.tape.sum(sq)
+    let norm = m.step_adamw(loss, 0.01f32, 0.1f32, 1.0f32)
+    // grad = [2,-4], norm = sqrt(20) ~ 4.472, clipped to 1.
+    assert approx(norm, 4.4721f32, 0.001f32)
+    let gn = std.f32.sqrt(m.tape.tensors[w].grad[0] * m.tape.tensors[w].grad[0] + m.tape.tensors[w].grad[1] * m.tape.tensors[w].grad[1])
+    assert approx(gn, 1.0f32, 0.001f32)
+    assert m.tape.tensors[w].data[0] < 1.0f32
+    assert m.tape.tensors[w].data[1] > -2.0f32
+}

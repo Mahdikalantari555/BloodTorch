@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Hardware testing guide
+    url: https://github.com/Mahdikalantari555/BloodTorch/blob/main/docs/hardware-testing.md
+    about: How to generate a standard BloodTorch hardware report.
