@@ -13,7 +13,7 @@ agent decode steps, and shipping one small native binary.
 
 **What's in it**
 • f32 contiguous tensors + arena-tape reverse-mode autograd (no dispatcher, no refcounting, no interpreter)
-• 25 ops incl. broadcasting, causal attention, fused minGRU and RMSNorm+matvec, SIGReg kernel, SGD + AdamW + grad clipping
+• 25 tape ops incl. 2D broadcasting, fused minGRU and RMSNorm+matvec, causal attention as a composition, SIGReg kernel, SGD + Adam/AdamW + grad clipping
 • Persistent `Module`: params/optimizer state survive steps, activation buffers recycle through an arena pool
 • BTNS1 checkpoints (CRC-validated, validate-before-mutate)
 • Capability-scoped: `[.Env, .Stdio, .Scheduler]` — no network, no filesystem

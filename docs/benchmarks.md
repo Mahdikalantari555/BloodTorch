@@ -44,7 +44,8 @@ Rules for published comparisons:
 
 The 2026-12-28 reference comparison against PyTorch 2.16.0+cpu is in
 [`benchmark-results/2026-12-28-amd-epyc-9d25.md`](benchmark-results/2026-12-28-amd-epyc-9d25.md).
-Summary: ~100× lower tiny-graph dispatch, ~1 ms startup, 576 KB binary,
+Summary: ~100× lower tiny-graph dispatch, ~1 ms startup, 629 KB binary
+(the report itself predates the current op set and measured 576 KB),
 19× less RSS in the measured case — and PyTorch/oneDNN compute kernels
 2–12× faster. That report was measured on a contended VM; treat absolute
 compute numbers as ±30% and interleaved ratios as the trustworthy part.

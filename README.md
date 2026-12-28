@@ -1,5 +1,7 @@
 # BloodTorch
 
+<p align="center"><img src="docs/assets/bloodtorch-mascot.png" alt="BloodTorch mascot: a blood drop holding up a torch flame" width="220"></p>
+
 **A small, CPU-first tensor runtime with reverse-mode autograd, written
 entirely in [Blood](https://github.com/anomalyco/blood).**
 
@@ -28,8 +30,8 @@ explores the opposite corner:
 - capability-scoped Blood code: the package declares only
   `[.Env, .Stdio, .Scheduler]` — no network and no filesystem access;
 - recurrent/JEPA centrepieces (fused minGRU, SIGReg, RMSNorm+matvec)
-  instead of a transformer-first design. There is deliberately no attention
-  op in 0.1.0.
+  instead of a transformer-first design. Attention exists as a composition
+  of tape ops (single-head, causal-capable), not as a fused op.
 
 ## Honest performance summary
 
@@ -42,7 +44,7 @@ context are in
 |---|---:|---:|---|
 | Tiny graph build + backward | **0.52 µs/graph** | 52.7 µs/graph | ~100× lower dispatch overhead |
 | Startup | **~1 ms** | 3.1–4.8 s `import torch` | native binary vs Python stack |
-| Binary / installed size | **576 KB** | ~858 MB package | different species |
+| Binary / installed size | **629 KB** | ~858 MB package | different species |
 | RSS in the measured hello/matmul case | **11.3 MB** | 219.5 MB | ~19× less |
 | Matmul 256² | ~13 GFLOPS | ~71 GFLOPS | PyTorch/oneDNN ~5× faster |
 | Matvec 320² | 1.15 GMAC/s | 14.5 GMAC/s | PyTorch/oneDNN ~12.6× faster |
@@ -83,6 +85,7 @@ Then build, test, and run the deterministic example:
 ./scripts/test.sh
 ./bloodtorch hello
 ./bloodtorch example
+./bloodtorch example-transformer
 ./bloodtorch bench-quick
 ```
 
@@ -91,6 +94,7 @@ toolchain and seeds):
 
 ```text
 example,mlp,first_loss=1.748386,last_loss=0.017608,params=387
+example,transformer,first_loss=4.646002,last_loss=0.000387,params=92480,steps=200
 ```
 
 CLI output currently goes to stderr because the Blood standard library's
@@ -101,10 +105,14 @@ explicitly.
 
 - f32, contiguous, row-major CPU tensors addressed by `u64` ids on a `Tape`.
 - Reverse-mode autograd over an arena tape.
-- 18 tape ops: matmul, matvec, add, mul, add_bias, relu, gelu, silu,
-  sigmoid, softmax, rmsnorm, layernorm, embedding, cross_entropy, sum,
-  scale, transpose, fused minGRU, and fused RMSNorm+matvec.
-  (SIGReg is provided as a fused kernel/workspace API.)
+- 25 tape ops: matmul, matvec, add, sub, mul, div, add_bias, relu, gelu,
+  silu, sigmoid, exp, log, sqrt, tanh, softmax, rmsnorm, layernorm,
+  embedding, cross_entropy, sum, scale, transpose, fused minGRU, and fused
+  RMSNorm+matvec. Elementwise binary ops broadcast in 2D. Compositions on
+  top: single-head causal-capable `attention`, `mean`, and `mse`. SIGReg is
+  provided as a fused kernel/workspace API.
+- A tiny causal transformer LM example (`example-transformer`): 92,480
+  parameters, two pre-norm blocks, loss 4.646 -> 0.0004 in 200 steps.
 - Persistent `Module`: parameters, buffers, tape arena, and Adam state
   survive across steps.
 - SGD, Adam, and AdamW with global-norm grad clipping (β₁=0.9,
@@ -122,7 +130,8 @@ explicitly.
   `torch.compile`-style graph compiler.
 - Broadcasting is 2D only; no views/aliasing (transpose copies),
   sparse tensors, or dtype polymorphism. Transpose copies.
-- No attention/transformer op in 0.1.0.
+- No fused or multi-head attention op; attention is a single-head
+  composition of tape ops, so it pays per-op dispatch.
 - Shape and index validation is intentionally thin in the prototype:
   invalid shapes/indices can trap instead of returning a typed error.
   Treat ids and shapes as a trusted, programmer-checked API for now.
