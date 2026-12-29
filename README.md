@@ -39,34 +39,35 @@ explores the opposite corner:
 
 ## Honest performance summary
 
-Measured on 2026-12-28 on a contended 4-vCPU AMD EPYC 9D25 VM against
-PyTorch 2.16.0+cpu, one thread unless noted. Full method, caveats, and raw
-context are in
-[`docs/benchmark-results/2026-12-28-amd-epyc-9d25.md`](docs/benchmark-results/2026-12-28-amd-epyc-9d25.md).
+Measured on 2026-12-29 on an idle 4-vCPU AMD EPYC 9D25 VM against
+PyTorch 2.16.0+cpu, one thread, 5 interleaved rounds (median + range of
+round medians). Full method, caveats, and raw output are in
+[`docs/benchmark-results/2026-12-29-amd-epyc-9d25.md`](docs/benchmark-results/2026-12-29-amd-epyc-9d25.md).
+Absolute numbers on this shared VM drift between days on both sides;
+the interleaved ratios are the trustworthy part.
 
 | Metric | BloodTorch | PyTorch CPU | Reading |
 |---|---:|---:|---|
-| Tiny graph build + backward | **0.52 µs/graph** | 52.7 µs/graph | ~100× lower dispatch overhead |
-| Startup | **~1 ms** | 3.1–4.8 s `import torch` | native binary vs Python stack |
-| Binary / installed size | **629 KB** | ~858 MB package | different species |
-| RSS in the measured hello/matmul case | **11.3 MB** | 219.5 MB | ~19× less |
-| Matmul 256² | ~13 GFLOPS | ~71 GFLOPS | PyTorch/oneDNN ~5× faster |
-| Matvec 320² | 1.15 GMAC/s | 14.5 GMAC/s | PyTorch/oneDNN ~12.6× faster |
-| MLP train step | 5.6 ms | 1.45 ms | PyTorch ~3.8× faster |
-| Online d192 update | 0.60 ms | 0.26 ms | PyTorch ~2.3× faster |
+| Tiny graph build + backward | **0.86 µs/graph** | 43.6 µs/graph | ~51× lower dispatch overhead |
+| Startup | **~1.2 ms** | ~2.1 s `import torch` | native binary vs Python stack |
+| Binary / installed size | **643 KB** | ~858 MB package | different species |
+| RSS (hello / import) | **12.5 MB** | 214 MB | ~17× less |
+| Matmul 256² / 512² | 25.6 / 28.5 GFLOPS | 48.2 / 49.3 GFLOPS | PyTorch/oneDNN ~1.9× / ~1.7× faster |
+| Matvec 320² / 512² | 2.68 / 2.72 GMAC/s | 10.1 / 9.47 GMAC/s | PyTorch/oneDNN ~3.8× / ~3.5× faster |
+| MLP train step b16 | 2.31 ms | 0.99 ms | PyTorch ~2.3× faster |
+| Online minGRU d192 update (fused vs eager) | 0.357 ms | 0.248 ms | PyTorch ~1.4× faster |
+| Transformer train step seq32 d64 2-layer | 4.75 ms | 3.05 ms | PyTorch ~1.6× faster |
 
 Both halves matter: BloodTorch wins overhead, startup, footprint, and
 capability scope; PyTorch currently wins raw compute kernels by roughly
-2–12× on the measured workloads. The next compute lever is packed
-microkernels, not pretending the gap is already closed.
-
-Since that report, register-blocked kernels landed: matmul is **1.5–1.8×**
-the plain ikj kernel across 64²–1024² on the reference VM (about
-47 GFLOPS at 256²/512² single-thread in the kernel lab), matvec is about
-**1.35×**, and transpose-free backward kernels cut MLP/minGRU/SIGReg step
-times by roughly **1.5–2.9×** in an interleaved old-vs-new round. A fresh
-head-to-head against PyTorch with the new kernels is still owed; the table
-above remains the last full comparison.
+1.4–3.8× on the measured workloads. That gap was 2–12× in the
+2026-12-28 comparison
+([report](docs/benchmark-results/2026-12-28-amd-epyc-9d25.md)); the
+register-blocked kernels (matmul **1.5–1.8×** over plain ikj, matvec
+~**1.35×**, transpose-free backward kernels) closed roughly half to
+two-thirds of it. The widest remaining gap is matvec; the next compute
+levers are packed matvec/matmul microkernels and parallel backward, not
+pretending the gap is already closed.
 
 ## Quick start
 

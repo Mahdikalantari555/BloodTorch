@@ -55,11 +55,13 @@ A user can delete PyTorch from a project when all of these hold:
 | Parallelism | parallel matmul chunks | parallel backward, GPU, distributed |
 | Ecosystem | hardware reports, CI, docs | profiler, recipes, packaging |
 
-The wedge is real and measured: ~0.5 µs graph dispatch, ~1 ms startup,
-~11 MB RSS, 629 KB binary, 45 GFLOPS single-thread matmul at 512² and
-4.2 GMAC/s matvec on the reference VM. PyTorch still wins raw compute
-kernels and, obviously, breadth. The plan below closes breadth without
-giving up the wedge.
+The wedge is real and measured (2026-12-29 interleaved head-to-head,
+`docs/benchmark-results/2026-12-29-amd-epyc-9d25.md`): 0.86 µs graph
+dispatch (~51× below PyTorch eager), ~1.2 ms startup, 12.5 MB RSS,
+643 KB binary, 28.5 GFLOPS single-thread matmul at 512² and
+2.7 GMAC/s matvec on the reference VM. PyTorch still wins raw compute
+kernels by 1.4–3.8× and, obviously, breadth. The plan below closes
+breadth without giving up the wedge.
 
 ## Phases
 

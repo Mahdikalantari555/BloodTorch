@@ -42,13 +42,22 @@ Rules for published comparisons:
 
 ## Reference result
 
-The 2026-12-28 reference comparison against PyTorch 2.16.0+cpu is in
+The current reference comparison against PyTorch 2.16.0+cpu is the
+2026-12-29 head-to-head with the register-blocked kernels, measured on
+an idle machine in 5 interleaved rounds (median + range of round
+medians):
+[`benchmark-results/2026-12-29-amd-epyc-9d25.md`](benchmark-results/2026-12-29-amd-epyc-9d25.md).
+Summary: ~51× lower tiny-graph dispatch (0.86 vs 43.6 µs/graph),
+~1.2 ms startup (vs 2.1 s `import torch`), 643,112-byte binary, ~17×
+less RSS — and PyTorch/oneDNN compute kernels 1.4–3.8× faster
+(matmul 256²/512² 1.9×/1.7×, matvec 320²/512² 3.8×/3.5×, MLP step
+2.3×, online minGRU update 1.4×, transformer step 1.6×). Absolute
+numbers on this shared VM vary between days on both sides; the
+interleaved ratios within a session are the trustworthy part.
+
+The earlier 2026-12-28 comparison (pre-register-blocking, contended VM,
+compute gap 2–12×) is kept as history in
 [`benchmark-results/2026-12-28-amd-epyc-9d25.md`](benchmark-results/2026-12-28-amd-epyc-9d25.md).
-Summary: ~100× lower tiny-graph dispatch, ~1 ms startup, 629 KB binary
-(the report itself predates the current op set and measured 576 KB),
-19× less RSS in the measured case — and PyTorch/oneDNN compute kernels
-2–12× faster. That report was measured on a contended VM; treat absolute
-compute numbers as ±30% and interleaved ratios as the trustworthy part.
 
 ## Kernel lab results (2026-12-28)
 
@@ -69,13 +78,17 @@ back-to-back in one process.
 Interleaved old-binary vs new-binary round under load: MLP train step
 1.46× faster, fused minGRU step 2.9×, SIGReg fused 2.1×, online d192
 update 1.26×. N-column cache blocking was measured and rejected
-(~4 GFLOPS; variable bounds block vectorization). A fresh PyTorch
-head-to-head with these kernels is still owed.
+(~4 GFLOPS; variable bounds block vectorization). The fresh PyTorch
+head-to-head with these kernels is the 2026-12-29 reference result
+above: compute gap 1.4–3.8×, down from 2–12×.
 
 ## MVP benchmark (Blood 0.0.25, 2026-12-28)
 
 Reference VM (4 shared vCPUs, AMD EPYC 9D25), single thread unless noted,
-median of 5. Shared machine: absolutes ±30%.
+median of 5. Shared machine: absolutes ±30%, and day-to-day absolute
+drift on this VM is real (the 2026-12-29 session measured slower
+absolutes on both Blood and PyTorch sides) — compare ratios within a
+session, not absolutes across days.
 
 | Workload | Result |
 |---|---:|

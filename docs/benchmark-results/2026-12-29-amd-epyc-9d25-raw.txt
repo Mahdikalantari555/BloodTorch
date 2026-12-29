@@ -1,0 +1,574 @@
+formal rounds start 2026-12-29T05:36:54+0000 loadavg=0.11 0.34 0.24
+===== round 1 order=('blood', 'torch') loadavg=0.11 0.34 0.24
+--- blood bench-quick wall=6.0s rc=0
+bench,matvec_192,0.0139,2.66 GMAC/s sink=0.712
+bench,matvec_320,0.0382,2.68 GMAC/s sink=0.806
+bench,matvec_512,0.0994,2.64 GMAC/s sink=0.889
+bench,matmul_1024_fast,95.6700,22.45 GFLOPS sink=0.000
+bench,matmul_1024_par4,62.9263,34.13 GFLOPS sink=0.000
+bench,dispatch_tiny_graph,0.00086,ms/graph sink=100000.0
+bench,online_module_fused_d192,0.3557,ms/update sink=610.66
+--- blood bench-focused wall=26.4s rc=0
+bench,mlp_train_step_b16_128_256_256_10,2.4409,ms/step sink=6.76
+bench,mlp_train_step_module_b16,2.3152,ms/step sink=6.76
+bench,mingru_unfused_fwd_b16_d192,0.2808,ms/step sink=328.83
+bench,mingru_fused_fwd_b16_d192,0.2273,ms/step sink=328.83
+bench,mingru_unfused_b16_d192,1.3279,ms/step sink=21474.46
+bench,mingru_fused_b16_d192,1.2263,ms/step sink=21474.46
+bench,online_single_sample_d192,0.3984,ms/update sink=548.59
+bench,online_module_fused_d192,0.3675,ms/update sink=610.66
+bench,sigreg_b64_k128_dirs64,3.1142,ms/loss+grad sink=285667.22
+bench,sigreg_fused_b64_k128_dirs64,0.6345,ms/loss+grad sink=285607.41
+bench,rmsnorm_matvec_unfused_d512,2.1473,ms/step sink=6627798.00
+bench,rmsnorm_matvec_fused_d512,1.6537,ms/step sink=6627798.00
+bench,transformer_train_step_seq32_d64_2layer,4.8520,ms/step sink=0.066
+--- blood bench wall=40.5s rc=0
+bench,matmul_64_ijk,0.3024,1.73 GFLOPS sink=256.557
+bench,matmul_64_fast,0.0419,12.51 GFLOPS sink=256.557
+bench,matmul_64_blocked,0.3005,1.74 GFLOPS sink=256.557
+bench,matmul_128_ijk,3.5715,1.17 GFLOPS sink=0.000
+bench,matmul_128_fast,0.2195,19.11 GFLOPS sink=0.000
+bench,matmul_128_blocked,2.2649,1.85 GFLOPS sink=0.000
+bench,matmul_256_ijk,27.4400,1.22 GFLOPS sink=7.053
+bench,matmul_256_fast,1.2822,26.17 GFLOPS sink=7.053
+bench,matmul_256_blocked,18.2469,1.84 GFLOPS sink=7.053
+bench,matmul_512_fast,9.4334,28.46 GFLOPS sink=0.000
+bench,matmul_512_blocked,146.7435,1.83 GFLOPS sink=0.000
+bench,matmul_256_par4,0.7797,43.03 GFLOPS sink=13.609
+bench,matmul_512_par4,5.4700,49.07 GFLOPS sink=0.000
+bench,matvec_192,0.0139,2.66 GMAC/s sink=0.712
+bench,matvec_512,0.0982,2.67 GMAC/s sink=0.889
+bench,matvec_1024,0.3923,2.67 GMAC/s sink=0.000
+bench,dispatch_tiny_graph,0.00085,ms/graph sink=100000.0
+bench,mlp_train_step_b16_128_256_256_10,2.4091,ms/step sink=6.76
+bench,mlp_train_step_module_b16,2.2966,ms/step sink=6.76
+bench,mingru_like_step_b16_d192,1.4697,ms/step sink=0.00
+bench,mingru_unfused_b16_d192,1.3154,ms/step sink=21474.46
+bench,mingru_fused_b16_d192,1.2134,ms/step sink=21474.46
+bench,sigreg_b64_k128_dirs64,3.0586,ms/loss+grad sink=285667.22
+bench,sigreg_fused_b64_k128_dirs64,0.6331,ms/loss+grad sink=285607.41
+bench,online_single_sample_d192,0.3951,ms/update sink=548.59
+bench,online_module_fused_d192,0.3580,ms/update sink=610.66
+bench,rmsnorm_matvec_unfused_d512,2.1639,ms/step sink=6627798.00
+bench,rmsnorm_matvec_fused_d512,1.6304,ms/step sink=6627798.00
+bench,jepa_predictor_b32_144_256_128,2.2746,ms/step sink=0.26
+round 1 blood: {'matvec_320': 0.0382, 'matvec_512': 0.0994, 'dispatch_tiny_graph': 0.00086, 'online_module_fused_d192': 0.3557, 'mlp_train_step_module_b16': 2.3152, 'transformer_train_step_seq32_d64_2layer': 4.852, 'matmul_256_fast': 1.2822, 'matmul_512_fast': 9.4334} missing=[]
+--- torch wall=13.6s rc=0
+bench,dispatch_tiny_graph,0.04328,ms/graph sink=102000.000
+bench,matmul_256_fast,0.70795,ms/call sink=20.601
+# matmul_256 47.40 GFLOPS
+bench,matmul_512_fast,5.48751,ms/call sink=-10.117
+# matmul_512 48.92 GFLOPS
+bench,matvec_320,0.01021,ms/call sink=0.000
+# matvec_320 10.03 GMAC/s
+bench,matvec_512,0.02843,ms/call sink=0.000
+# matvec_512 9.22 GMAC/s
+bench,mlp_train_step_module_b16,1.05009,ms/step sink=5.576
+bench,online_module_fused_d192,0.24781,ms/update sink=693.901
+bench,transformer_train_step_seq32_d64_2layer,3.06377,ms/step sink=0.080
+# torch 2.16.0+cpu threads=1
+round 1 torch: {'dispatch_tiny_graph': 0.04328, 'matmul_256_fast': 0.70795, 'matmul_512_fast': 5.48751, 'matvec_320': 0.01021, 'matvec_512': 0.02843, 'mlp_train_step_module_b16': 1.05009, 'online_module_fused_d192': 0.24781, 'transformer_train_step_seq32_d64_2layer': 3.06377} missing=[]
+===== round 2 order=('torch', 'blood') loadavg=0.72 0.50 0.31
+--- torch wall=12.2s rc=0
+bench,dispatch_tiny_graph,0.04363,ms/graph sink=102000.000
+bench,matmul_256_fast,0.69614,ms/call sink=20.601
+# matmul_256 48.20 GFLOPS
+bench,matmul_512_fast,5.41060,ms/call sink=-10.117
+# matmul_512 49.61 GFLOPS
+bench,matvec_320,0.01008,ms/call sink=0.000
+# matvec_320 10.16 GMAC/s
+bench,matvec_512,0.02812,ms/call sink=0.000
+# matvec_512 9.32 GMAC/s
+bench,mlp_train_step_module_b16,1.00666,ms/step sink=5.576
+bench,online_module_fused_d192,0.25809,ms/update sink=693.901
+bench,transformer_train_step_seq32_d64_2layer,3.15525,ms/step sink=0.080
+# torch 2.16.0+cpu threads=1
+round 2 torch: {'dispatch_tiny_graph': 0.04363, 'matmul_256_fast': 0.69614, 'matmul_512_fast': 5.4106, 'matvec_320': 0.01008, 'matvec_512': 0.02812, 'mlp_train_step_module_b16': 1.00666, 'online_module_fused_d192': 0.25809, 'transformer_train_step_seq32_d64_2layer': 3.15525} missing=[]
+--- blood bench-quick wall=5.9s rc=0
+bench,matvec_192,0.0140,2.64 GMAC/s sink=0.712
+bench,matvec_320,0.0377,2.72 GMAC/s sink=0.806
+bench,matvec_512,0.0959,2.73 GMAC/s sink=0.889
+bench,matmul_1024_fast,95.8309,22.41 GFLOPS sink=0.000
+bench,matmul_1024_par4,40.7167,52.74 GFLOPS sink=0.000
+bench,dispatch_tiny_graph,0.00085,ms/graph sink=100000.0
+bench,online_module_fused_d192,0.3717,ms/update sink=610.66
+--- blood bench-focused wall=25.9s rc=0
+bench,mlp_train_step_b16_128_256_256_10,2.4304,ms/step sink=6.76
+bench,mlp_train_step_module_b16,2.3114,ms/step sink=6.76
+bench,mingru_unfused_fwd_b16_d192,0.2769,ms/step sink=328.83
+bench,mingru_fused_fwd_b16_d192,0.2271,ms/step sink=328.83
+bench,mingru_unfused_b16_d192,1.3470,ms/step sink=21474.46
+bench,mingru_fused_b16_d192,1.2174,ms/step sink=21474.46
+bench,online_single_sample_d192,0.3943,ms/update sink=548.59
+bench,online_module_fused_d192,0.3525,ms/update sink=610.66
+bench,sigreg_b64_k128_dirs64,3.0477,ms/loss+grad sink=285667.22
+bench,sigreg_fused_b64_k128_dirs64,0.6266,ms/loss+grad sink=285607.41
+bench,rmsnorm_matvec_unfused_d512,2.1113,ms/step sink=6627798.00
+bench,rmsnorm_matvec_fused_d512,1.6077,ms/step sink=6627798.00
+bench,transformer_train_step_seq32_d64_2layer,4.7262,ms/step sink=0.066
+--- blood bench wall=40.9s rc=0
+bench,matmul_64_ijk,0.2954,1.77 GFLOPS sink=256.557
+bench,matmul_64_fast,0.0409,12.82 GFLOPS sink=256.557
+bench,matmul_64_blocked,0.2860,1.83 GFLOPS sink=256.557
+bench,matmul_128_ijk,3.5325,1.19 GFLOPS sink=0.000
+bench,matmul_128_fast,0.2147,19.53 GFLOPS sink=0.000
+bench,matmul_128_blocked,2.2641,1.85 GFLOPS sink=0.000
+bench,matmul_256_ijk,28.7316,1.17 GFLOPS sink=7.053
+bench,matmul_256_fast,1.3128,25.56 GFLOPS sink=7.053
+bench,matmul_256_blocked,18.1218,1.85 GFLOPS sink=7.053
+bench,matmul_512_fast,9.4271,28.47 GFLOPS sink=0.000
+bench,matmul_512_blocked,150.3793,1.79 GFLOPS sink=0.000
+bench,matmul_256_par4,0.6922,48.48 GFLOPS sink=13.609
+bench,matmul_512_par4,4.5048,59.59 GFLOPS sink=0.000
+bench,matvec_192,0.0138,2.67 GMAC/s sink=0.712
+bench,matvec_512,0.0969,2.71 GMAC/s sink=0.889
+bench,matvec_1024,0.3919,2.68 GMAC/s sink=0.000
+bench,dispatch_tiny_graph,0.00085,ms/graph sink=100000.0
+bench,mlp_train_step_b16_128_256_256_10,2.4076,ms/step sink=6.76
+bench,mlp_train_step_module_b16,2.2979,ms/step sink=6.76
+bench,mingru_like_step_b16_d192,1.4969,ms/step sink=0.00
+bench,mingru_unfused_b16_d192,1.3395,ms/step sink=21474.46
+bench,mingru_fused_b16_d192,1.2308,ms/step sink=21474.46
+bench,sigreg_b64_k128_dirs64,3.1595,ms/loss+grad sink=285667.22
+bench,sigreg_fused_b64_k128_dirs64,0.6438,ms/loss+grad sink=285607.41
+bench,online_single_sample_d192,0.4360,ms/update sink=548.59
+bench,online_module_fused_d192,0.3602,ms/update sink=610.66
+bench,rmsnorm_matvec_unfused_d512,2.1451,ms/step sink=6627798.00
+bench,rmsnorm_matvec_fused_d512,1.6666,ms/step sink=6627798.00
+bench,jepa_predictor_b32_144_256_128,2.3379,ms/step sink=0.26
+round 2 blood: {'matvec_320': 0.0377, 'matvec_512': 0.0959, 'dispatch_tiny_graph': 0.00085, 'online_module_fused_d192': 0.3717, 'mlp_train_step_module_b16': 2.3114, 'transformer_train_step_seq32_d64_2layer': 4.7262, 'matmul_256_fast': 1.3128, 'matmul_512_fast': 9.4271} missing=[]
+===== round 3 order=('blood', 'torch') loadavg=1.01 0.66 0.39
+--- blood bench-quick wall=6.0s rc=0
+bench,matvec_192,0.0144,2.57 GMAC/s sink=0.712
+bench,matvec_320,0.0371,2.76 GMAC/s sink=0.806
+bench,matvec_512,0.0951,2.76 GMAC/s sink=0.889
+bench,matmul_1024_fast,96.2384,22.31 GFLOPS sink=0.000
+bench,matmul_1024_par4,70.8361,30.32 GFLOPS sink=0.000
+bench,dispatch_tiny_graph,0.00085,ms/graph sink=100000.0
+bench,online_module_fused_d192,0.3662,ms/update sink=610.66
+--- blood bench-focused wall=26.1s rc=0
+bench,mlp_train_step_b16_128_256_256_10,2.4137,ms/step sink=6.76
+bench,mlp_train_step_module_b16,2.3108,ms/step sink=6.76
+bench,mingru_unfused_fwd_b16_d192,0.2849,ms/step sink=328.83
+bench,mingru_fused_fwd_b16_d192,0.2285,ms/step sink=328.83
+bench,mingru_unfused_b16_d192,1.3428,ms/step sink=21474.46
+bench,mingru_fused_b16_d192,1.2209,ms/step sink=21474.46
+bench,online_single_sample_d192,0.4018,ms/update sink=548.59
+bench,online_module_fused_d192,0.3555,ms/update sink=610.66
+bench,sigreg_b64_k128_dirs64,3.0746,ms/loss+grad sink=285667.22
+bench,sigreg_fused_b64_k128_dirs64,0.6280,ms/loss+grad sink=285607.41
+bench,rmsnorm_matvec_unfused_d512,2.1217,ms/step sink=6627798.00
+bench,rmsnorm_matvec_fused_d512,1.6203,ms/step sink=6627798.00
+bench,transformer_train_step_seq32_d64_2layer,4.7538,ms/step sink=0.066
+--- blood bench wall=40.0s rc=0
+bench,matmul_64_ijk,0.2940,1.78 GFLOPS sink=256.557
+bench,matmul_64_fast,0.0409,12.83 GFLOPS sink=256.557
+bench,matmul_64_blocked,0.2859,1.83 GFLOPS sink=256.557
+bench,matmul_128_ijk,3.3271,1.26 GFLOPS sink=0.000
+bench,matmul_128_fast,0.2158,19.43 GFLOPS sink=0.000
+bench,matmul_128_blocked,2.2484,1.87 GFLOPS sink=0.000
+bench,matmul_256_ijk,26.8669,1.25 GFLOPS sink=7.053
+bench,matmul_256_fast,1.2992,25.83 GFLOPS sink=7.053
+bench,matmul_256_blocked,17.9400,1.87 GFLOPS sink=7.053
+bench,matmul_512_fast,9.3067,28.84 GFLOPS sink=0.000
+bench,matmul_512_blocked,144.2759,1.86 GFLOPS sink=0.000
+bench,matmul_256_par4,0.4146,80.94 GFLOPS sink=13.609
+bench,matmul_512_par4,3.1952,84.01 GFLOPS sink=0.000
+bench,matvec_192,0.0137,2.69 GMAC/s sink=0.712
+bench,matvec_512,0.0962,2.72 GMAC/s sink=0.889
+bench,matvec_1024,0.3885,2.70 GMAC/s sink=0.000
+bench,dispatch_tiny_graph,0.00085,ms/graph sink=100000.0
+bench,mlp_train_step_b16_128_256_256_10,2.3869,ms/step sink=6.76
+bench,mlp_train_step_module_b16,2.2773,ms/step sink=6.76
+bench,mingru_like_step_b16_d192,1.5023,ms/step sink=0.00
+bench,mingru_unfused_b16_d192,1.3221,ms/step sink=21474.46
+bench,mingru_fused_b16_d192,1.2172,ms/step sink=21474.46
+bench,sigreg_b64_k128_dirs64,3.0932,ms/loss+grad sink=285667.22
+bench,sigreg_fused_b64_k128_dirs64,0.6345,ms/loss+grad sink=285607.41
+bench,online_single_sample_d192,0.4007,ms/update sink=548.59
+bench,online_module_fused_d192,0.3524,ms/update sink=610.66
+bench,rmsnorm_matvec_unfused_d512,2.1169,ms/step sink=6627798.00
+bench,rmsnorm_matvec_fused_d512,1.6088,ms/step sink=6627798.00
+bench,jepa_predictor_b32_144_256_128,2.2498,ms/step sink=0.26
+round 3 blood: {'matvec_320': 0.0371, 'matvec_512': 0.0951, 'dispatch_tiny_graph': 0.00085, 'online_module_fused_d192': 0.3662, 'mlp_train_step_module_b16': 2.3108, 'transformer_train_step_seq32_d64_2layer': 4.7538, 'matmul_256_fast': 1.2992, 'matmul_512_fast': 9.3067} missing=[]
+--- torch wall=11.8s rc=0
+bench,dispatch_tiny_graph,0.04386,ms/graph sink=102000.000
+bench,matmul_256_fast,0.69229,ms/call sink=20.601
+# matmul_256 48.47 GFLOPS
+bench,matmul_512_fast,5.44983,ms/call sink=-10.117
+# matmul_512 49.26 GFLOPS
+bench,matvec_320,0.01024,ms/call sink=0.000
+# matvec_320 10.00 GMAC/s
+bench,matvec_512,0.02726,ms/call sink=0.000
+# matvec_512 9.62 GMAC/s
+bench,mlp_train_step_module_b16,0.94379,ms/step sink=5.576
+bench,online_module_fused_d192,0.23381,ms/update sink=693.901
+bench,transformer_train_step_seq32_d64_2layer,2.94014,ms/step sink=0.080
+# torch 2.16.0+cpu threads=1
+round 3 torch: {'dispatch_tiny_graph': 0.04386, 'matmul_256_fast': 0.69229, 'matmul_512_fast': 5.44983, 'matvec_320': 0.01024, 'matvec_512': 0.02726, 'mlp_train_step_module_b16': 0.94379, 'online_module_fused_d192': 0.23381, 'transformer_train_step_seq32_d64_2layer': 2.94014} missing=[]
+===== round 4 order=('torch', 'blood') loadavg=0.92 0.74 0.44
+--- torch wall=11.7s rc=0
+bench,dispatch_tiny_graph,0.04284,ms/graph sink=102000.000
+bench,matmul_256_fast,0.69587,ms/call sink=20.601
+# matmul_256 48.22 GFLOPS
+bench,matmul_512_fast,5.43523,ms/call sink=-10.117
+# matmul_512 49.39 GFLOPS
+bench,matvec_320,0.01011,ms/call sink=0.000
+# matvec_320 10.13 GMAC/s
+bench,matvec_512,0.02626,ms/call sink=0.000
+# matvec_512 9.98 GMAC/s
+bench,mlp_train_step_module_b16,0.99068,ms/step sink=5.576
+bench,online_module_fused_d192,0.24474,ms/update sink=693.901
+bench,transformer_train_step_seq32_d64_2layer,3.04655,ms/step sink=0.080
+# torch 2.16.0+cpu threads=1
+round 4 torch: {'dispatch_tiny_graph': 0.04284, 'matmul_256_fast': 0.69587, 'matmul_512_fast': 5.43523, 'matvec_320': 0.01011, 'matvec_512': 0.02626, 'mlp_train_step_module_b16': 0.99068, 'online_module_fused_d192': 0.24474, 'transformer_train_step_seq32_d64_2layer': 3.04655} missing=[]
+--- blood bench-quick wall=5.8s rc=0
+bench,matvec_192,0.0137,2.68 GMAC/s sink=0.712
+bench,matvec_320,0.0429,2.39 GMAC/s sink=0.806
+bench,matvec_512,0.0964,2.72 GMAC/s sink=0.889
+bench,matmul_1024_fast,95.6659,22.45 GFLOPS sink=0.000
+bench,matmul_1024_par4,42.2083,50.88 GFLOPS sink=0.000
+bench,dispatch_tiny_graph,0.00087,ms/graph sink=100000.0
+bench,online_module_fused_d192,0.3572,ms/update sink=610.66
+--- blood bench-focused wall=26.3s rc=0
+bench,mlp_train_step_b16_128_256_256_10,2.3612,ms/step sink=6.76
+bench,mlp_train_step_module_b16,2.2805,ms/step sink=6.76
+bench,mingru_unfused_fwd_b16_d192,0.2785,ms/step sink=328.83
+bench,mingru_fused_fwd_b16_d192,0.2445,ms/step sink=328.83
+bench,mingru_unfused_b16_d192,1.3578,ms/step sink=21474.46
+bench,mingru_fused_b16_d192,1.2682,ms/step sink=21474.46
+bench,online_single_sample_d192,0.4333,ms/update sink=548.59
+bench,online_module_fused_d192,0.3593,ms/update sink=610.66
+bench,sigreg_b64_k128_dirs64,3.1042,ms/loss+grad sink=285667.22
+bench,sigreg_fused_b64_k128_dirs64,0.6392,ms/loss+grad sink=285607.41
+bench,rmsnorm_matvec_unfused_d512,2.1121,ms/step sink=6627798.00
+bench,rmsnorm_matvec_fused_d512,1.6209,ms/step sink=6627798.00
+bench,transformer_train_step_seq32_d64_2layer,4.7534,ms/step sink=0.066
+--- blood bench wall=40.6s rc=0
+bench,matmul_64_ijk,0.2941,1.78 GFLOPS sink=256.557
+bench,matmul_64_fast,0.0411,12.75 GFLOPS sink=256.557
+bench,matmul_64_blocked,0.2849,1.84 GFLOPS sink=256.557
+bench,matmul_128_ijk,3.3271,1.26 GFLOPS sink=0.000
+bench,matmul_128_fast,0.2165,19.37 GFLOPS sink=0.000
+bench,matmul_128_blocked,2.2663,1.85 GFLOPS sink=0.000
+bench,matmul_256_ijk,28.0951,1.19 GFLOPS sink=7.053
+bench,matmul_256_fast,1.3324,25.18 GFLOPS sink=7.053
+bench,matmul_256_blocked,19.1877,1.75 GFLOPS sink=7.053
+bench,matmul_512_fast,11.3639,23.62 GFLOPS sink=0.000
+bench,matmul_512_blocked,150.1246,1.79 GFLOPS sink=0.000
+bench,matmul_256_par4,0.4207,79.76 GFLOPS sink=13.609
+bench,matmul_512_par4,3.3960,79.04 GFLOPS sink=0.000
+bench,matvec_192,0.0137,2.68 GMAC/s sink=0.712
+bench,matvec_512,0.0990,2.65 GMAC/s sink=0.889
+bench,matvec_1024,0.3952,2.65 GMAC/s sink=0.000
+bench,dispatch_tiny_graph,0.00094,ms/graph sink=100000.0
+bench,mlp_train_step_b16_128_256_256_10,2.4423,ms/step sink=6.76
+bench,mlp_train_step_module_b16,2.3155,ms/step sink=6.76
+bench,mingru_like_step_b16_d192,1.5101,ms/step sink=0.00
+bench,mingru_unfused_b16_d192,1.3310,ms/step sink=21474.46
+bench,mingru_fused_b16_d192,1.2188,ms/step sink=21474.46
+bench,sigreg_b64_k128_dirs64,3.0618,ms/loss+grad sink=285667.22
+bench,sigreg_fused_b64_k128_dirs64,0.6290,ms/loss+grad sink=285607.41
+bench,online_single_sample_d192,0.3924,ms/update sink=548.59
+bench,online_module_fused_d192,0.3541,ms/update sink=610.66
+bench,rmsnorm_matvec_unfused_d512,2.1176,ms/step sink=6627798.00
+bench,rmsnorm_matvec_fused_d512,1.6480,ms/step sink=6627798.00
+bench,jepa_predictor_b32_144_256_128,2.3218,ms/step sink=0.26
+round 4 blood: {'matvec_320': 0.0429, 'matvec_512': 0.0964, 'dispatch_tiny_graph': 0.00087, 'online_module_fused_d192': 0.3572, 'mlp_train_step_module_b16': 2.2805, 'transformer_train_step_seq32_d64_2layer': 4.7534, 'matmul_256_fast': 1.3324, 'matmul_512_fast': 11.3639} missing=[]
+===== round 5 order=('blood', 'torch') loadavg=0.92 0.81 0.50
+--- blood bench-quick wall=6.2s rc=0
+bench,matvec_192,0.0139,2.65 GMAC/s sink=0.712
+bench,matvec_320,0.0385,2.66 GMAC/s sink=0.806
+bench,matvec_512,0.0974,2.69 GMAC/s sink=0.889
+bench,matmul_1024_fast,96.2767,22.31 GFLOPS sink=0.000
+bench,matmul_1024_par4,73.5395,29.20 GFLOPS sink=0.000
+bench,dispatch_tiny_graph,0.00088,ms/graph sink=100000.0
+bench,online_module_fused_d192,0.3540,ms/update sink=610.66
+--- blood bench-focused wall=26.2s rc=0
+bench,mlp_train_step_b16_128_256_256_10,2.4187,ms/step sink=6.76
+bench,mlp_train_step_module_b16,2.2894,ms/step sink=6.76
+bench,mingru_unfused_fwd_b16_d192,0.2783,ms/step sink=328.83
+bench,mingru_fused_fwd_b16_d192,0.2265,ms/step sink=328.83
+bench,mingru_unfused_b16_d192,1.3473,ms/step sink=21474.46
+bench,mingru_fused_b16_d192,1.2382,ms/step sink=21474.46
+bench,online_single_sample_d192,0.4080,ms/update sink=548.59
+bench,online_module_fused_d192,0.3548,ms/update sink=610.66
+bench,sigreg_b64_k128_dirs64,3.0704,ms/loss+grad sink=285667.22
+bench,sigreg_fused_b64_k128_dirs64,0.6248,ms/loss+grad sink=285607.41
+bench,rmsnorm_matvec_unfused_d512,2.1546,ms/step sink=6627798.00
+bench,rmsnorm_matvec_fused_d512,1.6322,ms/step sink=6627798.00
+bench,transformer_train_step_seq32_d64_2layer,4.7773,ms/step sink=0.066
+--- blood bench wall=40.4s rc=0
+bench,matmul_64_ijk,0.2948,1.78 GFLOPS sink=256.557
+bench,matmul_64_fast,0.0413,12.69 GFLOPS sink=256.557
+bench,matmul_64_blocked,0.2848,1.84 GFLOPS sink=256.557
+bench,matmul_128_ijk,3.2462,1.29 GFLOPS sink=0.000
+bench,matmul_128_fast,0.2201,19.06 GFLOPS sink=0.000
+bench,matmul_128_blocked,2.2599,1.86 GFLOPS sink=0.000
+bench,matmul_256_ijk,25.6390,1.31 GFLOPS sink=7.053
+bench,matmul_256_fast,1.3328,25.18 GFLOPS sink=7.053
+bench,matmul_256_blocked,18.0121,1.86 GFLOPS sink=7.053
+bench,matmul_512_fast,9.4068,28.54 GFLOPS sink=0.000
+bench,matmul_512_blocked,152.3706,1.76 GFLOPS sink=0.000
+bench,matmul_256_par4,0.6646,50.49 GFLOPS sink=13.609
+bench,matmul_512_par4,5.3484,50.19 GFLOPS sink=0.000
+bench,matvec_192,0.0138,2.67 GMAC/s sink=0.712
+bench,matvec_512,0.0990,2.65 GMAC/s sink=0.889
+bench,matvec_1024,0.3894,2.69 GMAC/s sink=0.000
+bench,dispatch_tiny_graph,0.00086,ms/graph sink=100000.0
+bench,mlp_train_step_b16_128_256_256_10,2.3943,ms/step sink=6.76
+bench,mlp_train_step_module_b16,2.2808,ms/step sink=6.76
+bench,mingru_like_step_b16_d192,1.4634,ms/step sink=0.00
+bench,mingru_unfused_b16_d192,1.3179,ms/step sink=21474.46
+bench,mingru_fused_b16_d192,1.2122,ms/step sink=21474.46
+bench,sigreg_b64_k128_dirs64,3.1652,ms/loss+grad sink=285667.22
+bench,sigreg_fused_b64_k128_dirs64,0.6337,ms/loss+grad sink=285607.41
+bench,online_single_sample_d192,0.3987,ms/update sink=548.59
+bench,online_module_fused_d192,0.3579,ms/update sink=610.66
+bench,rmsnorm_matvec_unfused_d512,2.1341,ms/step sink=6627798.00
+bench,rmsnorm_matvec_fused_d512,1.6295,ms/step sink=6627798.00
+bench,jepa_predictor_b32_144_256_128,2.3040,ms/step sink=0.26
+round 5 blood: {'matvec_320': 0.0385, 'matvec_512': 0.0974, 'dispatch_tiny_graph': 0.00088, 'online_module_fused_d192': 0.354, 'mlp_train_step_module_b16': 2.2894, 'transformer_train_step_seq32_d64_2layer': 4.7773, 'matmul_256_fast': 1.3328, 'matmul_512_fast': 9.4068} missing=[]
+--- torch wall=13.2s rc=0
+bench,dispatch_tiny_graph,0.04452,ms/graph sink=102000.000
+bench,matmul_256_fast,0.69764,ms/call sink=20.601
+# matmul_256 48.10 GFLOPS
+bench,matmul_512_fast,5.50510,ms/call sink=-10.117
+# matmul_512 48.76 GFLOPS
+bench,matvec_320,0.01012,ms/call sink=0.000
+# matvec_320 10.12 GMAC/s
+bench,matvec_512,0.02769,ms/call sink=0.000
+# matvec_512 9.47 GMAC/s
+bench,mlp_train_step_module_b16,0.98356,ms/step sink=5.576
+bench,online_module_fused_d192,0.25268,ms/update sink=693.901
+bench,transformer_train_step_seq32_d64_2layer,3.02140,ms/step sink=0.080
+# torch 2.16.0+cpu threads=1
+round 5 torch: {'dispatch_tiny_graph': 0.04452, 'matmul_256_fast': 0.69764, 'matmul_512_fast': 5.5051, 'matvec_320': 0.01012, 'matvec_512': 0.02769, 'mlp_train_step_module_b16': 0.98356, 'online_module_fused_d192': 0.25268, 'transformer_train_step_seq32_d64_2layer': 3.0214} missing=[]
+===== summary
+{
+  "dispatch_tiny_graph": {
+    "blood": {
+      "rounds_ms": [
+        0.00086,
+        0.00085,
+        0.00085,
+        0.00087,
+        0.00088
+      ],
+      "median_ms": 0.00086,
+      "min_ms": 0.00085,
+      "max_ms": 0.00088
+    },
+    "torch": {
+      "rounds_ms": [
+        0.04328,
+        0.04363,
+        0.04386,
+        0.04284,
+        0.04452
+      ],
+      "median_ms": 0.04363,
+      "min_ms": 0.04284,
+      "max_ms": 0.04452
+    },
+    "ratio_torch_over_blood_ms": 50.73255813953489
+  },
+  "matmul_256_fast": {
+    "blood": {
+      "rounds_ms": [
+        1.2822,
+        1.3128,
+        1.2992,
+        1.3324,
+        1.3328
+      ],
+      "median_ms": 1.3128,
+      "min_ms": 1.2822,
+      "max_ms": 1.3328
+    },
+    "torch": {
+      "rounds_ms": [
+        0.70795,
+        0.69614,
+        0.69229,
+        0.69587,
+        0.69764
+      ],
+      "median_ms": 0.69614,
+      "min_ms": 0.69229,
+      "max_ms": 0.70795
+    },
+    "ratio_torch_over_blood_ms": 0.5302711761121267
+  },
+  "matmul_512_fast": {
+    "blood": {
+      "rounds_ms": [
+        9.4334,
+        9.4271,
+        9.3067,
+        11.3639,
+        9.4068
+      ],
+      "median_ms": 9.4271,
+      "min_ms": 9.3067,
+      "max_ms": 11.3639
+    },
+    "torch": {
+      "rounds_ms": [
+        5.48751,
+        5.4106,
+        5.44983,
+        5.43523,
+        5.5051
+      ],
+      "median_ms": 5.44983,
+      "min_ms": 5.4106,
+      "max_ms": 5.5051
+    },
+    "ratio_torch_over_blood_ms": 0.5781024917525008
+  },
+  "matvec_320": {
+    "blood": {
+      "rounds_ms": [
+        0.0382,
+        0.0377,
+        0.0371,
+        0.0429,
+        0.0385
+      ],
+      "median_ms": 0.0382,
+      "min_ms": 0.0371,
+      "max_ms": 0.0429
+    },
+    "torch": {
+      "rounds_ms": [
+        0.01021,
+        0.01008,
+        0.01024,
+        0.01011,
+        0.01012
+      ],
+      "median_ms": 0.01012,
+      "min_ms": 0.01008,
+      "max_ms": 0.01024
+    },
+    "ratio_torch_over_blood_ms": 0.2649214659685864
+  },
+  "matvec_512": {
+    "blood": {
+      "rounds_ms": [
+        0.0994,
+        0.0959,
+        0.0951,
+        0.0964,
+        0.0974
+      ],
+      "median_ms": 0.0964,
+      "min_ms": 0.0951,
+      "max_ms": 0.0994
+    },
+    "torch": {
+      "rounds_ms": [
+        0.02843,
+        0.02812,
+        0.02726,
+        0.02626,
+        0.02769
+      ],
+      "median_ms": 0.02769,
+      "min_ms": 0.02626,
+      "max_ms": 0.02843
+    },
+    "ratio_torch_over_blood_ms": 0.2872406639004149
+  },
+  "mlp_train_step_module_b16": {
+    "blood": {
+      "rounds_ms": [
+        2.3152,
+        2.3114,
+        2.3108,
+        2.2805,
+        2.2894
+      ],
+      "median_ms": 2.3108,
+      "min_ms": 2.2805,
+      "max_ms": 2.3152
+    },
+    "torch": {
+      "rounds_ms": [
+        1.05009,
+        1.00666,
+        0.94379,
+        0.99068,
+        0.98356
+      ],
+      "median_ms": 0.99068,
+      "min_ms": 0.94379,
+      "max_ms": 1.05009
+    },
+    "ratio_torch_over_blood_ms": 0.42871732733252554
+  },
+  "online_module_fused_d192": {
+    "blood": {
+      "rounds_ms": [
+        0.3557,
+        0.3717,
+        0.3662,
+        0.3572,
+        0.354
+      ],
+      "median_ms": 0.3572,
+      "min_ms": 0.354,
+      "max_ms": 0.3717
+    },
+    "torch": {
+      "rounds_ms": [
+        0.24781,
+        0.25809,
+        0.23381,
+        0.24474,
+        0.25268
+      ],
+      "median_ms": 0.24781,
+      "min_ms": 0.23381,
+      "max_ms": 0.25809
+    },
+    "ratio_torch_over_blood_ms": 0.6937569988801792
+  },
+  "transformer_train_step_seq32_d64_2layer": {
+    "blood": {
+      "rounds_ms": [
+        4.852,
+        4.7262,
+        4.7538,
+        4.7534,
+        4.7773
+      ],
+      "median_ms": 4.7538,
+      "min_ms": 4.7262,
+      "max_ms": 4.852
+    },
+    "torch": {
+      "rounds_ms": [
+        3.06377,
+        3.15525,
+        2.94014,
+        3.04655,
+        3.0214
+      ],
+      "median_ms": 3.04655,
+      "min_ms": 2.94014,
+      "max_ms": 3.15525
+    },
+    "ratio_torch_over_blood_ms": 0.640866254364929
+  }
+}
+done 2026-12-29T05:44:20+0000 loadavg=0.98 0.86 0.54
+
+===== startup/RSS (after rounds, machine idle)
+blood hello        n=21 median 1.15 ms (1.00-2.69)  RSS median 12.5 MB
+blood bench-quick  n=3  peak RSS median 14.7 MB
+bare python3       n=11 median 17.2 ms (16.5-23.6)  RSS median 12.6 MB
+python import torch n=9 median 2117 ms (2028-2274)  RSS median 214.2 MB
+torch import+256^2 matmul n=5 RSS median 219.4 MB
+binary bytes: 643112; torch package: 858 MB (du)

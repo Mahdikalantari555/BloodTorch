@@ -6,6 +6,13 @@ minor releases may break the API.
 
 ## [Unreleased]
 
+- Fresh PyTorch CPU head-to-head with the register-blocked kernels
+  (2026-12-29, idle reference VM, 5 interleaved rounds): dispatch
+  ~51× lower (0.86 vs 43.6 µs/graph), startup ~1.2 ms vs ~2.1 s,
+  RSS ~17× less; PyTorch/oneDNN compute kernels 1.4–3.8× faster
+  (down from 2–12× on 2026-12-28). See
+  `docs/benchmark-results/2026-12-29-amd-epyc-9d25.md`.
+
 ## [0.1.0] - 2026-12-28
 
 Initial BloodTorch release, derived from the bloodtensor prototype:
