@@ -76,7 +76,7 @@ priv fn bench_matvec(size: u64) needs { std.sys.Stdio } {
 /// Tiny-op dispatch: build a fresh tape, 2 leaves + add + sum + backward.
 /// This is the per-op overhead regime where PyTorch's Python/dispatch
 /// stack is weakest.
-priv fn bench_dispatch() needs { std.sys.Stdio } {
+priv fn bench_dispatch() needs { std.sys.Stdio, std.tasks.Tasks } {
     let reps = 20000u64
     let samples: Vec<f64> = []
     let sink = 0.0f32
@@ -100,7 +100,7 @@ priv fn bench_dispatch() needs { std.sys.Stdio } {
 
 /// Tiny MLP train step: batch16, 128->256 GELU ->256 GELU ->10 CE,
 /// forward + backward + Adam, params persisted as flat buffers.
-priv fn bench_mlp_step() needs { std.sys.Stdio } {
+priv fn bench_mlp_step() needs { std.sys.Stdio, std.tasks.Tasks } {
     let rng = std.rand.seeded(9)
     let batch = 16u64
     let xdata = zeros(batch * 128)
@@ -152,7 +152,7 @@ priv fn bench_mlp_step() needs { std.sys.Stdio } {
 
 /// minGRU-shaped step: batch16, d=192, two d x d matmuls + gating
 /// elementwise ops (silu standing in for sigmoid/tanh). Forward + backward.
-priv fn bench_mingru_step() needs { std.sys.Stdio } {
+priv fn bench_mingru_step() needs { std.sys.Stdio, std.tasks.Tasks } {
     let batch = 16u64
     let d = 192u64
     let xdata = rand_vec(batch * d, 31)
@@ -274,7 +274,7 @@ priv fn bench_sigreg() needs { std.sys.Stdio } {
 /// Online single-sample update: one byte-step of a d=192 recurrent core,
 /// forward + backward + SGD on ~110k params. The conversation-time
 /// learning regime: latency per sample is the metric, not throughput.
-priv fn bench_online_step() needs { std.sys.Stdio } {
+priv fn bench_online_step() needs { std.sys.Stdio, std.tasks.Tasks } {
     let d = 192u64
     let x = rand_vec(d, 51)
     let h = rand_vec(d, 52)
@@ -308,7 +308,7 @@ priv fn bench_online_step() needs { std.sys.Stdio } {
 
 /// Latent predictor MLP (JEPA): batch32, [z(128)+a(16)] -> 256 -> 128,
 /// forward + backward + Adam.
-priv fn bench_predictor() needs { std.sys.Stdio } {
+priv fn bench_predictor() needs { std.sys.Stdio, std.tasks.Tasks } {
     let batch = 32u64
     let xdata = rand_vec(batch * 144, 61)
     let target = rand_vec(batch * 128, 62)
@@ -351,7 +351,7 @@ priv fn bench_predictor() needs { std.sys.Stdio } {
 
 /// Same MLP step as bench_mlp_step, but persistent Module: params and
 /// optimizer state live across steps, tape arena resets/recycles.
-priv fn bench_mlp_step_module() needs { std.sys.Stdio } {
+priv fn bench_mlp_step_module() needs { std.sys.Stdio, std.tasks.Tasks } {
     let rng = std.rand.seeded(9)
     let batch = 16u64
     let xdata = zeros(batch * 128)
@@ -375,7 +375,7 @@ priv fn bench_mlp_step_module() needs { std.sys.Stdio } {
         for _r in 0u64..reps {
             m.begin_step()
             let h1 = m.tape.gelu(m.tape.add_bias(m.tape.matmul(xid, w1), b1))
-            let h2 = m.tape.gelu(m.tape.add_bias(m.tape.matmul(h1, w2), b2))
+            let h2 = m.tape.add_bias_gelu(m.tape.matmul(h1, w2), b2)
             let logits = m.tape.add_bias(m.tape.matmul(h2, w3), b3)
             let loss = m.tape.cross_entropy(logits, targets.clone())
             sink += m.tape.tensors[loss].data[0]
@@ -391,7 +391,7 @@ priv fn bench_mlp_step_module() needs { std.sys.Stdio } {
 /// Proper minGRU step b16 d192, persistent module, unfused tape ops vs
 /// fused kernel. Same math both ways: z=sigmoid(x@Wz), out=h+z*(x@Wh-h),
 /// loss=sum(out^2), fwd+bwd (no optimizer, to isolate the kernel).
-priv fn bench_mingru(fused: bool) needs { std.sys.Stdio } {
+priv fn bench_mingru(fused: bool) needs { std.sys.Stdio, std.tasks.Tasks } {
     let batch = 16u64
     let d = 192u64
     let m = Module.new()
@@ -427,7 +427,7 @@ priv fn bench_mingru(fused: bool) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("bench,$name,${fmt(ms, 4)},ms/step sink=${fmt(sink.to_f64(), 2)}")
 }
 
-priv fn bench_mingru_fwd(fused: bool) needs { std.sys.Stdio } {
+priv fn bench_mingru_fwd(fused: bool) needs { std.sys.Stdio, std.tasks.Tasks } {
     let batch = 16u64
     let d = 192u64
     let m = Module.new()
@@ -463,7 +463,7 @@ priv fn bench_mingru_fwd(fused: bool) needs { std.sys.Stdio } {
 
 /// Online single-sample update, persistent module + fused minGRU:
 /// batch=1 step, fwd+bwd+SGD on ~74k params (2 x 192x192).
-priv fn bench_online_module() needs { std.sys.Stdio } {
+priv fn bench_online_module() needs { std.sys.Stdio, std.tasks.Tasks } {
     let d = 192u64
     let m = Module.new()
     let xid = m.buffer(rand_vec(d, 51), [1u64, d], true)
@@ -517,7 +517,7 @@ priv fn bench_sigreg_fused() needs { std.sys.Stdio } {
 
 /// Fused RMSNorm+matvec vs unfused rmsnorm+matvec, d=512 decode shape,
 /// fwd+bwd through a persistent module.
-priv fn bench_rmsnorm_matvec(fused: bool) needs { std.sys.Stdio } {
+priv fn bench_rmsnorm_matvec(fused: bool) needs { std.sys.Stdio, std.tasks.Tasks } {
     let d = 512u64
     let m = Module.new()
     let wid = m.param(rand_vec(d * d, 81), [d, d])
@@ -562,6 +562,9 @@ priv fn print_usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("  bench-quick   short hardware benchmark")
     std.sys.Stdio.eprintln("  bench-focused fused/unfused and training-step benchmarks")
     std.sys.Stdio.eprintln("  bench         full benchmark suite")
+    std.sys.Stdio.eprintln("  bench-jepa    BloodJEPA MLP train step (parallel Tasks)")
+    std.sys.Stdio.eprintln("  bench-jepa-1t BloodJEPA MLP train step (single thread)")
+    std.sys.Stdio.eprintln("  bench-jepa-kernels  JEPA-shape kernel profile")
     std.sys.Stdio.eprintln("  version       print version")
     std.sys.Stdio.eprintln("  help          print this help")
 }
@@ -569,7 +572,7 @@ priv fn print_usage() needs { std.sys.Stdio } {
 /// Smallest end-to-end training example: persistent parameters, arena reset
 /// per step, GELU MLP, cross-entropy, Adam. Deterministic seeds make the
 /// output suitable as a smoke test on new hardware.
-priv fn run_example() -> u8 needs { std.sys.Stdio } {
+priv fn run_example() -> u8 needs { std.sys.Stdio, std.tasks.Tasks } {
     let rng = std.rand.seeded(7)
     let batch = 16u64
     let din = 8u64
@@ -605,6 +608,150 @@ priv fn run_example() -> u8 needs { std.sys.Stdio } {
     if last < first * 0.5f32 { 0 } else { 1 }
 }
 
+/// BloodJEPA heavy workload: MLP 768->1536x3->1024 GELU, batch 256,
+/// MSE, forward + backward + Adam. 7,476,736 params. Prints total
+/// ms/step and the fwd/bwd/adam split (begin_step zeroing counted in fwd).
+priv fn bench_jepa() needs { std.sys.Stdio, std.tasks.Tasks } {
+    let batch = 256u64
+    let m = Module.new()
+    let x = m.buffer(rand_vec(batch * 768, 41), [batch, 768u64], false)
+    let y = m.buffer(rand_vec(batch * 1024, 42), [batch, 1024u64], false)
+    let w1 = m.randn_param([768u64, 1536u64], 0.02f32, 51)
+    let b1 = m.param(zeros(1536), [1536u64])
+    let w2 = m.randn_param([1536u64, 1536u64], 0.02f32, 52)
+    let b2 = m.param(zeros(1536), [1536u64])
+    let w3 = m.randn_param([1536u64, 1536u64], 0.02f32, 53)
+    let b3 = m.param(zeros(1536), [1536u64])
+    let w4 = m.randn_param([1536u64, 1024u64], 0.02f32, 54)
+    let b4 = m.param(zeros(1024), [1024u64])
+    m.finalize()
+    let warmup = 2u64
+    let reps = 10u64
+    let fwd_ns = 0u64
+    let bwd_ns = 0u64
+    let adam_ns = 0u64
+    let first = 0.0f32
+    let last = 0.0f32
+    for step in 0u64..warmup + reps {
+        let t0 = std.perf.now_ns()
+        m.begin_step()
+        let h1 = m.tape.add_bias_gelu(m.tape.matmul(x, w1), b1)
+        let h2 = m.tape.add_bias_gelu(m.tape.matmul(h1, w2), b2)
+        let h3 = m.tape.add_bias_gelu(m.tape.matmul(h2, w3), b3)
+        let out = m.tape.add_bias(m.tape.matmul(h3, w4), b4)
+        let loss = m.tape.mse(out, y)
+        let t1 = std.perf.now_ns()
+        m.tape.backward(loss)
+        let t2 = std.perf.now_ns()
+        m.opt.update(mut m.tape, m.params, 0.001f32)
+        let t3 = std.perf.now_ns()
+        if step == 0 { first = m.tape.tensors[loss].data[0] }
+        last = m.tape.tensors[loss].data[0]
+        if step >= warmup {
+            fwd_ns += t1 - t0
+            bwd_ns += t2 - t1
+            adam_ns += t3 - t2
+        }
+    }
+    let r = reps.to_f64()
+    let fwd = fwd_ns.to_f64() / 1.0e6f64 / r
+    let bwd = bwd_ns.to_f64() / 1.0e6f64 / r
+    let adam = adam_ns.to_f64() / 1.0e6f64 / r
+    std.sys.Stdio.eprintln("bench,jepa_mlp_b256_768_1536x3_1024,${fmt(fwd + bwd + adam, 3)},ms/step fwd=${fmt(fwd, 3)} bwd=${fmt(bwd, 3)} adam=${fmt(adam, 3)} params=${m.param_count()} first_loss=${fmt(first.to_f64(), 6)} last_loss=${fmt(last.to_f64(), 6)}")
+}
+
+/// Kernel-level profile of the JEPA step shapes.
+priv fn bench_jepa_kernels() needs { std.sys.Stdio } {
+    let a256x768 = rand_vec(256 * 768, 61)
+    let w768x1536 = rand_vec(768 * 1536, 62)
+    let h256x1536 = rand_vec(256 * 1536, 63)
+    let w1536 = rand_vec(1536 * 1536, 64)
+    let g256x1536 = rand_vec(256 * 1536, 65)
+    let c256x1536 = zeros(256 * 1536)
+    let dw = zeros(1536 * 1536)
+    let wt = zeros(1536 * 1536)
+    let reps = 20u64
+    let sink = 0.0f32
+    let t0 = std.perf.now_ns()
+    for _r in 0u64..reps { matmul_fast_assign(a256x768, w768x1536, 256, 768, 1536, mut c256x1536) }
+    sink += c256x1536[0]
+    std.sys.Stdio.eprintln("kernel,fwd_256x768x1536,${fmt((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64(), 3)},ms")
+    let t0 = std.perf.now_ns()
+    for _r in 0u64..reps { matmul_fast_assign(h256x1536, w1536, 256, 1536, 1536, mut c256x1536) }
+    sink += c256x1536[0]
+    std.sys.Stdio.eprintln("kernel,fwd_256x1536x1536,${fmt((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64(), 3)},ms")
+    let t0 = std.perf.now_ns()
+    for _r in 0u64..reps { matmul_abt_fast_assign(g256x1536, w1536, 256, 1536, 1536, mut c256x1536) }
+    sink += c256x1536[0]
+    std.sys.Stdio.eprintln("kernel,abt_256x1536x1536,${fmt((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64(), 3)},ms")
+    let t0 = std.perf.now_ns()
+    for _r in 0u64..reps { transpose_into(w1536, 1536, 1536, mut wt) }
+    sink += wt[0]
+    std.sys.Stdio.eprintln("kernel,transpose_1536x1536,${fmt((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64(), 3)},ms")
+    let t0 = std.perf.now_ns()
+    for _r in 0u64..reps {
+        transpose_into(w1536, 1536, 1536, mut wt)
+        matmul_fast_assign(g256x1536, wt, 256, 1536, 1536, mut c256x1536)
+    }
+    sink += c256x1536[0]
+    std.sys.Stdio.eprintln("kernel,abt_via_transpose_256x1536x1536,${fmt((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64(), 3)},ms")
+    let t0 = std.perf.now_ns()
+    for _r in 0u64..reps { matmul_atb_fast_assign(h256x1536, g256x1536, 256, 1536, 1536, mut dw) }
+    sink += dw[0]
+    std.sys.Stdio.eprintln("kernel,atb_1536x256x1536,${fmt((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64(), 3)},ms")
+    let t0 = std.perf.now_ns()
+    for _r in 0u64..reps { matmul_simd_assign(h256x1536, w1536, 256, 1536, 1536, mut c256x1536) }
+    sink += c256x1536[0]
+    std.sys.Stdio.eprintln("kernel,simd_256x1536x1536,${fmt((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64(), 3)},ms")
+    let t0 = std.perf.now_ns()
+    for _r in 0u64..reps { matmul_simd_assign(a256x768, w768x1536, 256, 768, 1536, mut c256x1536) }
+    sink += c256x1536[0]
+    std.sys.Stdio.eprintln("kernel,simd_256x768x1536,${fmt((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64(), 3)},ms")
+    let t0 = std.perf.now_ns()
+    for _r in 0u64..reps { transpose_blocked_into(w1536, 1536, 1536, mut wt) }
+    sink += wt[0]
+    std.sys.Stdio.eprintln("kernel,transpose_blocked_1536x1536,${fmt((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64(), 3)},ms")
+    let t0 = std.perf.now_ns()
+    for _r in 0u64..reps {
+        transpose_blocked_into(w1536, 1536, 1536, mut wt)
+        matmul_simd_assign(g256x1536, wt, 256, 1536, 1536, mut c256x1536)
+    }
+    sink += c256x1536[0]
+    std.sys.Stdio.eprintln("kernel,abt_via_blocked_transpose_simd,${fmt((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64(), 3)},ms")
+    let t0 = std.perf.now_ns()
+    for _r in 0u64..reps { matmul_atb_simd_assign(h256x1536, g256x1536, 256, 1536, 1536, mut dw) }
+    sink += dw[0]
+    std.sys.Stdio.eprintln("kernel,atb_simd_1536x256x1536,${fmt((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64(), 3)},ms")
+    let t0 = std.perf.now_ns()
+    for _r in 0u64..reps { matmul_atb_simd16_assign(h256x1536, g256x1536, 256, 1536, 1536, mut dw) }
+    sink += dw[0]
+    std.sys.Stdio.eprintln("kernel,atb_simd16_1536x256x1536,${fmt((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64(), 3)},ms")
+    let packed = zeros(1536 * 1536)
+    let t0 = std.perf.now_ns()
+    for _r in 0u64..reps {
+        pack_b_panels(w1536, 1536, 1536, mut packed)
+        matmul_simd_packedb_assign(h256x1536, packed, w1536, 256, 1536, 1536, mut c256x1536)
+    }
+    sink += c256x1536[0]
+    std.sys.Stdio.eprintln("kernel,simd_packedb_incl_pack_256x1536x1536,${fmt((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64(), 3)},ms")
+    let t0 = std.perf.now_ns()
+    for _r in 0u64..reps { matmul_simd_packedb_assign(h256x1536, packed, w1536, 256, 1536, 1536, mut c256x1536) }
+    sink += c256x1536[0]
+    std.sys.Stdio.eprintln("kernel,simd_packedb_256x1536x1536,${fmt((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64(), 3)},ms")
+    // Correctness vs the fast scalar kernels on the same inputs.
+    let refc = zeros(256 * 1536)
+    matmul_fast_assign(h256x1536, w1536, 256, 1536, 1536, mut refc)
+    matmul_simd_assign(h256x1536, w1536, 256, 1536, 1536, mut c256x1536)
+    let maxd = 0.0f32
+    for i in 0u64..256 * 1536 {
+        let d = c256x1536[i] - refc[i]
+        let ad = if d < 0.0f32 { -d } else { d }
+        if ad > maxd { maxd = ad }
+    }
+    std.sys.Stdio.eprintln("kernel,simd_vs_fast_max_abs_diff=${fmt(maxd.to_f64(), 8)}")
+    std.sys.Stdio.eprintln("kernel,sink=${fmt(sink.to_f64(), 4)}")
+}
+
 priv fn bench_quick() needs { std.sys.Stdio, std.tasks.Tasks } {
     // Formerly bench5: includes matvec 320 and 1024^2 matmul, where
     // oneDNN-class GEMM is expected to beat the current ikj kernel.
@@ -623,7 +770,7 @@ priv fn bench_quick() needs { std.sys.Stdio, std.tasks.Tasks } {
 /// AdamW with grad clipping. Synthetic token pattern; deterministic.
 /// This is the MVP decoder proof: the full training loop a PyTorch user
 /// would write, in one Blood binary with no Python.
-priv fn run_transformer(steps: u64, report: bool) -> (f32, f32, u64) needs { std.sys.Stdio } {
+priv fn run_transformer(steps: u64, report: bool) -> (f32, f32, u64) needs { std.sys.Stdio, std.tasks.Tasks } {
     let vocab = 64u64
     let seq = 32u64
     let d = 64u64
@@ -690,12 +837,12 @@ priv fn run_transformer(steps: u64, report: bool) -> (f32, f32, u64) needs { std
     (first, last, m.param_count())
 }
 
-priv fn run_transformer_example() -> u8 needs { std.sys.Stdio } {
+priv fn run_transformer_example() -> u8 needs { std.sys.Stdio, std.tasks.Tasks } {
     let (first, last, _params) = run_transformer(200, true)
     if last < first * 0.5f32 { 0 } else { 1 }
 }
 
-priv fn bench_focused() needs { std.sys.Stdio } {
+priv fn bench_focused() needs { std.sys.Stdio, std.tasks.Tasks } {
     // Formerly bench2, plus the minGRU forward pair from bench3.
     bench_mlp_step()
     bench_mlp_step_module()
@@ -712,7 +859,7 @@ priv fn bench_focused() needs { std.sys.Stdio } {
     bench_transformer_step()
 }
 
-priv fn bench_transformer_step() needs { std.sys.Stdio } {
+priv fn bench_transformer_step() needs { std.sys.Stdio, std.tasks.Tasks } {
     let samples: Vec<f64> = []
     let sink = 0.0f32
     for _s in 0u64..5 {
@@ -769,8 +916,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
         std.sys.Stdio.eprintln("BloodTorch ok")
         return 0
     }
-    if mode == "example" { return run_example() }
-    if mode == "example-transformer" { return run_transformer_example() }
+    if mode == "example" { provide { std.tasks.PoolTasks } { return run_example() } }
+    if mode == "example-transformer" { provide { std.tasks.PoolTasks } { return run_transformer_example() } }
     if mode == "version" || mode == "--version" || mode == "-V" {
         std.sys.Stdio.eprintln("bloodtorch 0.1.0 (Blood 0.0.25)")
         return 0
@@ -784,7 +931,19 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
         return 0
     }
     if mode == "bench-focused" || mode == "bench2" {
-        bench_focused()
+        provide { std.tasks.PoolTasks } { bench_focused() }
+        return 0
+    }
+    if mode == "bench-jepa" {
+        provide { std.tasks.PoolTasks } { bench_jepa() }
+        return 0
+    }
+    if mode == "bench-jepa-1t" {
+        provide { std.tasks.Tasks.Deterministic } { bench_jepa() }
+        return 0
+    }
+    if mode == "bench-jepa-kernels" {
+        provide { std.tasks.PoolTasks } { bench_jepa_kernels() }
         return 0
     }
     if mode == "bench" {

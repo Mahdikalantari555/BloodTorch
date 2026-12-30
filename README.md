@@ -57,6 +57,7 @@ the interleaved ratios are the trustworthy part.
 | MLP train step b16 | 2.31 ms | 0.99 ms | PyTorch ~2.3× faster |
 | Online minGRU d192 update (fused vs eager) | 0.357 ms | 0.248 ms | PyTorch ~1.4× faster |
 | Transformer train step seq32 d64 2-layer | 4.75 ms | 3.05 ms | PyTorch ~1.6× faster |
+| BloodJEPA MLP step b256 768→1536×3→1024 (2026-12-30) | 249.8 ms native+parallel | 230.4 ms @2 threads, 277.3 @1, 359.7 @4 | see [report](docs/benchmark-results/2026-12-30-jepa-mlp.md); was 1289 ms before SIMD/packed/parallel kernels |
 
 Both halves matter: BloodTorch wins overhead, startup, footprint, and
 capability scope; PyTorch currently wins raw compute kernels by roughly

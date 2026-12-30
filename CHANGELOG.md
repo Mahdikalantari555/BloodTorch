@@ -6,6 +6,18 @@ minor releases may break the API.
 
 ## [Unreleased]
 
+- BloodJEPA heavy MLP step (768→1536×3→1024, batch 256, fwd+bwd+Adam)
+  optimized from 1289 ms/step to 249.8 ms/step median (native build,
+  parallel Tasks; 5 interleaved rounds, quota-limited VM), vs PyTorch
+  CPU 230.4 ms at its best thread count here (2), 277.3 at 1 thread,
+  359.7 at 4. Pure-Blood changes: register-blocked SIMD GEMM with
+  packed B panels and parallel row-blocks, backward via blocked
+  transpose + accumulating GEMM, vector exp/tanh, fused
+  `add_bias_gelu`/`mse`, SIMD Adam (49.5 → ~5 ms). Breaking:
+  `Tape.matmul`/`attention`/`backward` and `Module.step_*` now need
+  `std.tasks.Tasks` (provide `PoolTasks` or `Tasks.Deterministic`).
+  17/17 tests. See `docs/benchmark-results/2026-12-30-jepa-mlp.md`.
+
 - Fresh PyTorch CPU head-to-head with the register-blocked kernels
   (2026-12-29, idle reference VM, 5 interleaved rounds): dispatch
   ~51× lower (0.86 vs 43.6 µs/graph), startup ~1.2 ms vs ~2.1 s,
