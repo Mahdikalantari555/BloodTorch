@@ -565,6 +565,7 @@ priv fn print_usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("  bench-jepa    BloodJEPA MLP train step (parallel Tasks)")
     std.sys.Stdio.eprintln("  bench-jepa-1t BloodJEPA MLP train step (single thread)")
     std.sys.Stdio.eprintln("  bench-jepa-kernels  JEPA-shape kernel profile")
+    std.sys.Stdio.eprintln("  bench-jepa-ab  chunk/elementwise A/B on JEPA shapes")
     std.sys.Stdio.eprintln("  version       print version")
     std.sys.Stdio.eprintln("  help          print this help")
 }
@@ -750,6 +751,157 @@ priv fn bench_jepa_kernels() needs { std.sys.Stdio } {
     }
     std.sys.Stdio.eprintln("kernel,simd_vs_fast_max_abs_diff=${fmt(maxd.to_f64(), 8)}")
     std.sys.Stdio.eprintln("kernel,sink=${fmt(sink.to_f64(), 4)}")
+}
+
+
+/// Interleaved A/B: parallel chunk granularity for packed GEMM and
+/// elementwise passes, on JEPA shapes. Median of 5 interleaved rounds.
+priv fn bench_jepa_ab() needs { std.sys.Stdio, std.tasks.Tasks } {
+    std.sys.Stdio.eprintln("ab,width=${std.tasks.Tasks.width()}")
+    // --- dW pipeline: transpose+pack+GEMM vs direct ATB 6x32 ---
+    {
+        let shapes_m = [1536u64, 768u64]
+        let shapes_n = [1536u64, 1536u64]
+        for si in 0u64..2 {
+            let m = shapes_m[si]
+            let batch = 256u64
+            let n = shapes_n[si]
+            let a = rand_vec(batch * m, 101 + si)
+            let g = rand_vec(batch * n, 105 + si)
+            let at = zeros(m * batch)
+            let packed = zeros(batch * n)
+            let c = zeros(m * n)
+            let reps = 20u64
+            let samples: Vec<Vec<f64>> = [[], []]
+            let sink = 0.0f32
+            for round in 0u64..7 {
+                for vi in 0u64..2 {
+                    let v = (vi + round) % 2
+                    let t0 = std.perf.now_ns()
+                    for _r in 0u64..reps {
+                        if v == 0 {
+                            transpose_blocked_par_into(a, batch, m, mut at)
+                            pack_b_panels_par(g, batch, n, mut packed)
+                            let rows_per = ((m + 1) / 2 + 5) / 6 * 6
+                            std.tasks.par_for_chunks_mut(mut c, rows_per * n) { chunk_idx, mut chunk =>
+                                let i0 = chunk_idx * rows_per
+                                let rows_here = chunk.len() / n
+                                matmul_packedb_rows_6x32(at, packed, g, i0, rows_here, batch, n, mut chunk)
+                            }
+                        } else {
+                            let rows_per = ((m + 1) / 2 + 5) / 6 * 6
+                            std.tasks.par_for_chunks_mut(mut c, rows_per * n) { chunk_idx, mut chunk =>
+                                let i0 = chunk_idx * rows_per
+                                let rows_here = chunk.len() / n
+                                matmul_atb_rows_6x32(a, g, i0, batch, m, rows_here, n, mut chunk)
+                            }
+                        }
+                    }
+                    sink += c[0] + c[m * n - 1]
+                    samples[v].push((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64())
+                }
+            }
+            std.sys.Stdio.eprintln("ab,dw_${m}x${batch}x${n},transpose_pack_gemm,${fmt(median(mut samples[0]), 3)},ms sink=${fmt(sink.to_f64(), 2)}")
+            std.sys.Stdio.eprintln("ab,dw_${m}x${batch}x${n},atb_6x32,${fmt(median(mut samples[1]), 3)},ms sink=${fmt(sink.to_f64(), 2)}")
+        }
+    }
+    // --- packed GEMM chunk sweep, two shapes ---
+    let shapes_m = [256u64, 1536u64]
+    let shapes_k = [1536u64, 256u64]
+    let chunk_counts = [1u64, 2u64, 3u64, 4u64, 6u64, 8u64, 12u64, 16u64]
+    for si in 0u64..2 {
+        let m = shapes_m[si]
+        let k = shapes_k[si]
+        let n = 1536u64
+        let a = rand_vec(m * k, 61 + si)
+        let b = rand_vec(k * n, 71 + si)
+        let packed = zeros(k * n)
+        pack_b_panels(b, k, n, mut packed)
+        let c = zeros(m * n)
+        let reps = 20u64
+        let samples: Vec<Vec<f64>> = [[], [], [], [], [], [], [], []]
+        let sink = 0.0f32
+        for round in 0u64..5 {
+            for vi in 0u64..8 {
+                let v = (vi + round) % 8
+                let chunks = chunk_counts[v]
+                let rows_per = ((m + chunks - 1) / chunks + 5) / 6 * 6
+                let t0 = std.perf.now_ns()
+                for _r in 0u64..reps {
+                    if chunks == 1 {
+                        matmul_packedb_rows_6x32(a, packed, b, 0, m, k, n, mut c)
+                    } else {
+                        std.tasks.par_for_chunks_mut(mut c, rows_per * n) { chunk_idx, mut chunk =>
+                            let i0 = chunk_idx * rows_per
+                            let rows_here = chunk.len() / n
+                            matmul_packedb_rows_6x32(a, packed, b, i0, rows_here, k, n, mut chunk)
+                        }
+                    }
+                }
+                sink += c[0] + c[m * n - 1]
+                samples[v].push((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64())
+            }
+        }
+        for v in 0u64..8 {
+            std.sys.Stdio.eprintln("ab,gemm_${m}x${k}x${n},chunks=${chunk_counts[v]},${fmt(median(mut samples[v]), 3)},ms sink=${fmt(sink.to_f64(), 2)}")
+        }
+    }
+    // --- elementwise: GELU pass 256x1536, zero 7.47M, single vs par ---
+    let x = rand_vec(256 * 1536, 81)
+    let bias = rand_vec(1536, 82)
+    let out = zeros(256 * 1536)
+    let big = rand_vec(7476736, 83)
+    let reps = 50u64
+    let samples: Vec<Vec<f64>> = [[], [], [], [], [], []]
+    let sink = 0.0f32
+    for round in 0u64..5 {
+        for vi in 0u64..6 {
+            let v = (vi + round) % 6
+            let t0 = std.perf.now_ns()
+            for _r in 0u64..reps {
+                if v == 0 {
+                    // gelu single
+                    for r in 0u64..256 {
+                        let j = 0u64
+                        while j < 1536 {
+                            let xv = std.simd.f32x8.add(std.simd.f32x8.load_slice(x, r * 1536 + j), std.simd.f32x8.load_slice(bias, j))
+                            std.simd.f32x8.store_slice(gelu8(xv), mut out, r * 1536 + j)
+                            j += 8
+                        }
+                    }
+                } else if v == 1 || v == 2 {
+                    let chunks = if v == 1 { 4u64 } else { 8u64 }
+                    let rows_per = (256 + chunks - 1) / chunks
+                    std.tasks.par_for_chunks_mut(mut out, rows_per * 1536) { chunk_idx, mut chunk =>
+                        let r0 = chunk_idx * rows_per
+                        let rows_here = chunk.len() / 1536
+                        for r in 0u64..rows_here {
+                            let j = 0u64
+                            while j < 1536 {
+                                let xv = std.simd.f32x8.add(std.simd.f32x8.load_slice(x, (r0 + r) * 1536 + j), std.simd.f32x8.load_slice(bias, j))
+                                std.simd.f32x8.store_slice(gelu8(xv), mut chunk, r * 1536 + j)
+                                j += 8
+                            }
+                        }
+                    }
+                } else if v == 3 {
+                    zero_slice_simd(mut big)
+                } else {
+                    let chunks = if v == 4 { 4u64 } else { 8u64 }
+                    let per = ((big.len() + chunks - 1) / chunks + 7) / 8 * 8
+                    std.tasks.par_for_chunks_mut(mut big, per) { _chunk_idx, mut chunk =>
+                        zero_slice_simd(mut chunk)
+                    }
+                }
+            }
+            sink += out[0] + big[0]
+            samples[v].push((std.perf.now_ns() - t0).to_f64() / 1.0e6f64 / reps.to_f64())
+        }
+    }
+    let enames = ["gelu_1t", "gelu_par4", "gelu_par8", "zero7.47M_1t", "zero_par4", "zero_par8"]
+    for v in 0u64..6 {
+        std.sys.Stdio.eprintln("ab,elementwise,${enames[v]},${fmt(median(mut samples[v]), 3)},ms sink=${fmt(sink.to_f64(), 2)}")
+    }
 }
 
 priv fn bench_quick() needs { std.sys.Stdio, std.tasks.Tasks } {
@@ -940,6 +1092,10 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     }
     if mode == "bench-jepa-1t" {
         provide { std.tasks.Tasks.Deterministic } { bench_jepa() }
+        return 0
+    }
+    if mode == "bench-jepa-ab" {
+        provide { std.tasks.PoolTasks } { bench_jepa_ab() }
         return 0
     }
     if mode == "bench-jepa-kernels" {

@@ -104,7 +104,7 @@ pub fn Tape.alloc(mut t: Tape, n: u64) -> Vec<f32> {
         if t.pool[i].n == n {
             let entry = t.pool.swap_remove(i) ?? PoolEntry { n: 0, buf: [] }
             let buf = entry.buf
-            for j in 0u64..n { buf[j] = 0.0f32 }
+            zero_slice_simd(mut buf)
             return buf
         }
     }
@@ -261,8 +261,17 @@ pub fn Tape.add_bias(mut t: Tape, a: u64, bias: u64) -> u64 {
     let rows = t.tensors[a].shape[0]
     let d = t.tensors[a].shape[1]
     let out = t.alloc_raw(rows * d)
+    let d8 = d - d % 8
     for r in 0u64..rows {
-        for j in 0u64..d { out[r * d + j] = t.tensors[a].data[r * d + j] + t.tensors[bias].data[j] }
+        let j = 0u64
+        while j < d8 {
+            std.simd.f32x8.store_slice(
+                std.simd.f32x8.add(std.simd.f32x8.load_slice(t.tensors[a].data, r * d + j),
+                    std.simd.f32x8.load_slice(t.tensors[bias].data, j)),
+                mut out, r * d + j)
+            j += 8
+        }
+        while j < d { out[r * d + j] = t.tensors[a].data[r * d + j] + t.tensors[bias].data[j]; j += 1 }
     }
     t.derive(out, [rows, d], OP_ADD_BIAS, a, bias, [], 0.0f32)
 }
@@ -270,24 +279,53 @@ pub fn Tape.add_bias(mut t: Tape, a: u64, bias: u64) -> u64 {
 /// Fused x[rows,d] + bias[d] then GELU (tanh approximation, same math
 /// as gelu(add_bias(x, bias))): one pass, one allocation, one node.
 /// The pre-activation is recomputed in backward from x and bias.
-pub fn Tape.add_bias_gelu(mut t: Tape, a: u64, bias: u64) -> u64 {
+pub fn Tape.add_bias_gelu(mut t: Tape, a: u64, bias: u64) -> u64 needs { std.tasks.Tasks } {
     let rows = t.tensors[a].shape[0]
     let d = t.tensors[a].shape[1]
     let out = t.alloc_raw(rows * d)
-    let d8 = d - d % 8
-    for r in 0u64..rows {
-        let j = 0u64
-        while j < d8 {
-            let x = std.simd.f32x8.add(
-                std.simd.f32x8.load_slice(t.tensors[a].data, r * d + j),
-                std.simd.f32x8.load_slice(t.tensors[bias].data, j))
-            std.simd.f32x8.store_slice(gelu8(x), mut out, r * d + j)
-            j += 8
+    let width = std.tasks.Tasks.width()
+    if width > 1 && rows * d >= 131072 {
+        // Row-chunk parallel: measured 1.06 -> 0.56 ms per 256x1536
+        // pass at width 4 (chunks = width; 8 chunks was slower).
+        let adata = t.tensors[a].data
+        let bdata = t.tensors[bias].data
+        let rows_per = (rows + width - 1) / width
+        std.tasks.par_for_chunks_mut(mut out, rows_per * d) { chunk_idx, mut chunk =>
+            let r0 = chunk_idx * rows_per
+            let rows_here = chunk.len() / d
+            let d8 = d - d % 8
+            for r in 0u64..rows_here {
+                let j = 0u64
+                while j < d8 {
+                    let x = std.simd.f32x8.add(
+                        std.simd.f32x8.load_slice(adata, (r0 + r) * d + j),
+                        std.simd.f32x8.load_slice(bdata, j))
+                    std.simd.f32x8.store_slice(gelu8(x), mut chunk, r * d + j)
+                    j += 8
+                }
+                while j < d {
+                    let x = adata[(r0 + r) * d + j] + bdata[j]
+                    chunk[r * d + j] = 0.5f32 * x * (1.0f32 + std.f32.tanh(0.79788456f32 * (x + 0.044715f32 * x * x * x)))
+                    j += 1
+                }
+            }
         }
-        while j < d {
-            let x = t.tensors[a].data[r * d + j] + t.tensors[bias].data[j]
-            out[r * d + j] = 0.5f32 * x * (1.0f32 + std.f32.tanh(0.79788456f32 * (x + 0.044715f32 * x * x * x)))
-            j += 1
+    } else {
+        let d8 = d - d % 8
+        for r in 0u64..rows {
+            let j = 0u64
+            while j < d8 {
+                let x = std.simd.f32x8.add(
+                    std.simd.f32x8.load_slice(t.tensors[a].data, r * d + j),
+                    std.simd.f32x8.load_slice(t.tensors[bias].data, j))
+                std.simd.f32x8.store_slice(gelu8(x), mut out, r * d + j)
+                j += 8
+            }
+            while j < d {
+                let x = t.tensors[a].data[r * d + j] + t.tensors[bias].data[j]
+                out[r * d + j] = 0.5f32 * x * (1.0f32 + std.f32.tanh(0.79788456f32 * (x + 0.044715f32 * x * x * x)))
+                j += 1
+            }
         }
     }
     t.derive(out, [rows, d], OP_ADD_BIAS_GELU, a, bias, [], 0.0f32)
@@ -345,10 +383,20 @@ pub fn Tape.mean(mut t: Tape, a: u64) -> u64 {
 /// one node; backward is 2*(a-b)/n scaled by the upstream grad).
 pub fn Tape.mse(mut t: Tape, a: u64, b: u64) -> u64 {
     let n = t.tensors[a].data.len()
-    let acc = 0.0f32
-    for i in 0u64..n {
+    let n8 = n - n % 8
+    let vacc = std.simd.f32x8.splat(0.0f32)
+    let i = 0u64
+    while i < n8 {
+        let d = std.simd.f32x8.sub(std.simd.f32x8.load_slice(t.tensors[a].data, i),
+            std.simd.f32x8.load_slice(t.tensors[b].data, i))
+        vacc = std.simd.f32x8.fma(d, d, vacc)
+        i += 8
+    }
+    let acc = std.simd.f32x8.reduce_add(vacc)
+    while i < n {
         let d = t.tensors[a].data[i] - t.tensors[b].data[i]
         acc += d * d
+        i += 1
     }
     t.derive([acc / n.to_f32()], [1u64], OP_MSE, a, b, [], 0.0f32)
 }
@@ -544,7 +592,7 @@ pub fn Tape.rmsnorm_matvec(mut t: Tape, w: u64, x: u64, gain: u64) -> u64 {
 pub fn Tape.zero_grad(mut t: Tape, ids: [u64]) {
     for ii in 0u64..ids.len() {
         let id = ids[ii]
-        for i in 0u64..t.tensors[id].grad.len() { t.tensors[id].grad[i] = 0.0f32 }
+        zero_slice_simd(mut t.tensors[id].grad)
     }
 }
 
@@ -567,13 +615,17 @@ pub fn Tape.backward(mut t: Tape, loss: u64) needs { std.tasks.Tasks } {
             // dA = G @ B^T ; dB = A^T @ G, transpose-free register-blocked
             // kernels into pooled buffers (no transposed copies).
             if t.tensors[a].requires_grad {
-                if m >= 4 && k >= 32 && m * n * k >= 262144 {
-                    // dA += G @ B^T via blocked transpose + SIMD GEMM
-                    // accumulating straight into the grad. The direct
-                    // ABT reduction kernel is ~7x slower at these
-                    // shapes (scalar accumulators, no vector FMA).
+                if m >= 4 && k >= 32 && k % 32 == 0 && m * n * k >= 262144 {
+                    // dA += G @ B^T: pack B^T straight into GEMM panels
+                    // (one blocked pass, no materialized transpose),
+                    // then packed SIMD GEMM accumulating into the grad.
+                    let packed = t.alloc_raw(k * n)
+                    pack_transposed_panels_par(t.tensors[b].data, k, n, mut packed)
+                    matmul_simd_par_packed_accum_prepacked(g, packed, packed, m, n, k, mut t.tensors[a].grad)
+                    t.recycle(packed)
+                } else if m >= 4 && k >= 32 && m * n * k >= 262144 {
                     let bt = t.alloc_raw(k * n)
-                    transpose_blocked_into(t.tensors[b].data, k, n, mut bt)
+                    transpose_blocked_par_into(t.tensors[b].data, k, n, mut bt)
                     let packed = t.alloc_raw(k * n)
                     matmul_simd_par_packed_accum(g, bt, m, n, k, mut packed, mut t.tensors[a].grad)
                     t.recycle(packed)
@@ -586,16 +638,12 @@ pub fn Tape.backward(mut t: Tape, loss: u64) needs { std.tasks.Tasks } {
                 }
             }
             if t.tensors[b].requires_grad {
-                if k >= 4 && n >= 32 && m * k * n >= 262144 {
-                    // dB += A^T @ G via blocked transpose of A + SIMD
-                    // GEMM accumulating into the grad (faster than the
-                    // ATB kernel at training shapes, measured).
-                    let at = t.alloc_raw(k * m)
-                    transpose_blocked_into(t.tensors[a].data, m, k, mut at)
-                    let packed = t.alloc_raw(m * n)
-                    matmul_simd_par_packed_accum(at, g, k, m, n, mut packed, mut t.tensors[b].grad)
-                    t.recycle(packed)
-                    t.recycle(at)
+                if k >= 6 && n >= 32 && m * k * n >= 262144 {
+                    // dB += A^T @ G via direct ATB 6x32 kernel
+                    // accumulating into the grad (measured faster than
+                    // transpose+pack+GEMM on JEPA shapes, and it skips
+                    // two full copy passes over A and G).
+                    matmul_atb_par_accum(t.tensors[a].data, g, m, k, n, mut t.tensors[b].grad)
                 } else {
                     let db = t.alloc_raw(k * n)
                     matmul_atb_fast_assign(t.tensors[a].data, g, m, k, n, mut db)
@@ -767,15 +815,55 @@ pub fn Tape.backward(mut t: Tape, loss: u64) needs { std.tasks.Tasks } {
             let rows = t.tensors[a].shape[0]
             let d = t.tensors[a].shape[1]
             let d8 = d - d % 8
-            // Chunk-outer so the bias gradient accumulates in a register
-            // vector across rows instead of a memory RMW per element.
+            // Parallel derivative pass into a pooled scratch (the exp/div
+            // in gelu_deriv8 is the expensive part), then the chunk-outer
+            // accumulate below reads gv instead of recomputing it. The
+            // bias gradient still accumulates in a register vector.
+            let width = std.tasks.Tasks.width()
+            let gvbuf = if width > 1 && rows * d >= 131072 {
+                let buf = t.alloc_raw(rows * d)
+                let adata = t.tensors[a].data
+                let bdata = t.tensors[b].data
+                let rows_per = (rows + width - 1) / width
+                std.tasks.par_for_chunks_mut(mut buf, rows_per * d) { chunk_idx, mut chunk =>
+                    let r0 = chunk_idx * rows_per
+                    let rows_here = chunk.len() / d
+                    for r in 0u64..rows_here {
+                        let j = 0u64
+                        while j < d8 {
+                            let x = std.simd.f32x8.add(
+                                std.simd.f32x8.load_slice(adata, (r0 + r) * d + j),
+                                std.simd.f32x8.load_slice(bdata, j))
+                            std.simd.f32x8.store_slice(
+                                std.simd.f32x8.mul(std.simd.f32x8.load_slice(g, (r0 + r) * d + j), gelu_deriv8(x)),
+                                mut chunk, r * d + j)
+                            j += 8
+                        }
+                        while j < d {
+                            let x = adata[(r0 + r) * d + j] + bdata[j]
+                            let u = 0.79788456f32 * (x + 0.044715f32 * x * x * x)
+                            let th = std.f32.tanh(u)
+                            let deriv = 0.5f32 * (1.0f32 + th) + 0.5f32 * x * (1.0f32 - th * th) * 0.79788456f32 * (1.0f32 + 3.0f32 * 0.044715f32 * x * x)
+                            chunk[r * d + j] = g[(r0 + r) * d + j] * deriv
+                            j += 1
+                        }
+                    }
+                }
+                buf
+            } else {
+                zeros(0)
+            }
             let j = 0u64
             while j < d8 {
                 let biasv = std.simd.f32x8.load_slice(t.tensors[b].data, j)
                 let dbacc = std.simd.f32x8.splat(0.0f32)
                 for r in 0u64..rows {
-                    let x = std.simd.f32x8.add(std.simd.f32x8.load_slice(t.tensors[a].data, r * d + j), biasv)
-                    let gv = std.simd.f32x8.mul(std.simd.f32x8.load_slice(g, r * d + j), gelu_deriv8(x))
+                    let gv = if gvbuf.len() > 0 {
+                        std.simd.f32x8.load_slice(gvbuf, r * d + j)
+                    } else {
+                        let x = std.simd.f32x8.add(std.simd.f32x8.load_slice(t.tensors[a].data, r * d + j), biasv)
+                        std.simd.f32x8.mul(std.simd.f32x8.load_slice(g, r * d + j), gelu_deriv8(x))
+                    }
                     if t.tensors[a].requires_grad {
                         std.simd.f32x8.store_slice(
                             std.simd.f32x8.add(std.simd.f32x8.load_slice(t.tensors[a].grad, r * d + j), gv),
@@ -792,23 +880,46 @@ pub fn Tape.backward(mut t: Tape, loss: u64) needs { std.tasks.Tasks } {
             }
             while j < d {
                 for r in 0u64..rows {
-                    let x = t.tensors[a].data[r * d + j] + t.tensors[b].data[j]
-                    let u = 0.79788456f32 * (x + 0.044715f32 * x * x * x)
-                    let th = std.f32.tanh(u)
-                    let deriv = 0.5f32 * (1.0f32 + th) + 0.5f32 * x * (1.0f32 - th * th) * 0.79788456f32 * (1.0f32 + 3.0f32 * 0.044715f32 * x * x)
-                    let gv = g[r * d + j] * deriv
+                    let gv = if gvbuf.len() > 0 {
+                        gvbuf[r * d + j]
+                    } else {
+                        let x = t.tensors[a].data[r * d + j] + t.tensors[b].data[j]
+                        let u = 0.79788456f32 * (x + 0.044715f32 * x * x * x)
+                        let th = std.f32.tanh(u)
+                        let deriv = 0.5f32 * (1.0f32 + th) + 0.5f32 * x * (1.0f32 - th * th) * 0.79788456f32 * (1.0f32 + 3.0f32 * 0.044715f32 * x * x)
+                        g[r * d + j] * deriv
+                    }
                     if t.tensors[a].requires_grad { t.tensors[a].grad[r * d + j] += gv }
                     if t.tensors[b].requires_grad { t.tensors[b].grad[j] += gv }
                 }
                 j += 1
             }
+            if gvbuf.len() > 0 { t.recycle(gvbuf) }
         } else if op == OP_MSE {
             let n = t.tensors[a].data.len()
             let coef = 2.0f32 * g[0] / n.to_f32()
-            for i in 0u64..n {
+            let n8 = n - n % 8
+            let coefv = std.simd.f32x8.splat(coef)
+            let i = 0u64
+            while i < n8 {
+                let cd = std.simd.f32x8.mul(coefv, std.simd.f32x8.sub(
+                    std.simd.f32x8.load_slice(t.tensors[a].data, i),
+                    std.simd.f32x8.load_slice(t.tensors[b].data, i)))
+                if t.tensors[a].requires_grad {
+                    std.simd.f32x8.store_slice(std.simd.f32x8.add(
+                        std.simd.f32x8.load_slice(t.tensors[a].grad, i), cd), mut t.tensors[a].grad, i)
+                }
+                if t.tensors[b].requires_grad {
+                    std.simd.f32x8.store_slice(std.simd.f32x8.sub(
+                        std.simd.f32x8.load_slice(t.tensors[b].grad, i), cd), mut t.tensors[b].grad, i)
+                }
+                i += 8
+            }
+            while i < n {
                 let d = t.tensors[a].data[i] - t.tensors[b].data[i]
                 if t.tensors[a].requires_grad { t.tensors[a].grad[i] += coef * d }
                 if t.tensors[b].requires_grad { t.tensors[b].grad[i] -= coef * d }
+                i += 1
             }
         } else if op == OP_CROSS_ENTROPY {
             if t.tensors[a].requires_grad {

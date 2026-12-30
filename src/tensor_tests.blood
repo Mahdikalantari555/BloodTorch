@@ -493,3 +493,77 @@ test "fused add_bias_gelu and mse gradcheck" {
     }
     }
 }
+
+test "6x32 packed tile, transposed pack, parallel transpose and gelu" {
+    provide { std.tasks.PoolTasks } {
+    let rng = std.rand.seeded(777)
+    // 6x32 assign/accum on a remainder shape (m % 6 = 1).
+    let m = 37u64
+    let k = 64u64
+    let n = 100u64
+    let a = zeros(m * k)
+    let b = zeros(k * n)
+    for i in 0u64..m * k { a[i] = rng.normal_f32() * 0.1f32 }
+    for i in 0u64..k * n { b[i] = rng.normal_f32() * 0.1f32 }
+    let expect = matmul_ikj(a, b, m, k, n)
+    let packed = zeros(k * n)
+    pack_b_panels(b, k, n, mut packed)
+    let got = filled(m * n, 9.0f32)
+    matmul_packedb_rows_6x32(a, packed, b, 0, m, k, n, mut got)
+    for i in 0u64..m * n { assert approx(got[i], expect[i], 1.0e-4f32) }
+    let got_acc = filled(m * n, 1.0f32)
+    matmul_packedb_accum_rows_6x32(a, packed, b, 0, m, k, n, mut got_acc)
+    for i in 0u64..m * n { assert approx(got_acc[i], 1.0f32 + expect[i], 1.0e-4f32) }
+    // Transposed pack: G[m,n] @ B[k,n]^T via pack_transposed_panels_par
+    // + prepacked accum, vs the naive ABT reference.
+    let g = zeros(m * n)
+    for i in 0u64..m * n { g[i] = rng.normal_f32() * 0.1f32 }
+    let expect_abt = zeros(m * k)
+    matmul_abt_fast_assign(g, b, m, n, k, mut expect_abt)
+    let packed_t = zeros(k * n)
+    pack_transposed_panels_par(b, k, n, mut packed_t)
+    let got_abt = filled(m * k, 1.0f32)
+    matmul_simd_par_packed_accum_prepacked(g, packed_t, packed_t, m, n, k, mut got_abt)
+    for i in 0u64..m * k { assert approx(got_abt[i], 1.0f32 + expect_abt[i], 1.0e-4f32) }
+    // Parallel transpose vs naive (large enough for the par branch).
+    let rows = 256u64
+    let cols = 1536u64
+    let big = zeros(rows * cols)
+    for i in 0u64..rows * cols { big[i] = rng.normal_f32() }
+    let tr = zeros(rows * cols)
+    transpose_blocked_par_into(big, rows, cols, mut tr)
+    for i in 0u64..rows {
+        for j in 0u64..cols { assert approx(tr[j * rows + i], big[i * cols + j], 1.0e-9f32) }
+    }
+    // Parallel add_bias_gelu (fwd + bwd) vs unfused composition, at a
+    // size that takes the parallel branches.
+    let d = 768u64
+    let x0 = zeros(rows * d)
+    let bias0 = zeros(d)
+    let y0 = zeros(rows * d)
+    for i in 0u64..rows * d { x0[i] = rng.normal_f32() }
+    for i in 0u64..d { bias0[i] = rng.normal_f32() * 0.5f32 }
+    for i in 0u64..rows * d { y0[i] = rng.normal_f32() * 0.5f32 }
+    let t = Tape.new()
+    let xid = t.tensor(x0.clone(), [rows, d], true)
+    let bid = t.tensor(bias0.clone(), [d], true)
+    let yid = t.tensor(y0.clone(), [rows, d], false)
+    let h = t.add_bias_gelu(xid, bid)
+    let loss = t.mse(h, yid)
+    t.backward(loss)
+    let t2 = Tape.new()
+    let x2 = t2.tensor(x0.clone(), [rows, d], true)
+    let b2 = t2.tensor(bias0.clone(), [d], true)
+    let y2 = t2.tensor(y0.clone(), [rows, d], false)
+    let h2 = t2.gelu(t2.add_bias(x2, b2))
+    let loss2 = t2.mse(h2, y2)
+    t2.backward(loss2)
+    assert approx(t.tensors[loss].data[0], t2.tensors[loss2].data[0], 1.0e-5f32)
+    for i in 0u64..rows * d {
+        assert approx(t.tensors[xid].grad[i], t2.tensors[x2].grad[i], 1.0e-5f32)
+    }
+    for i in 0u64..d {
+        assert approx(t.tensors[bid].grad[i], t2.tensors[b2].grad[i], 1.0e-5f32)
+    }
+    }
+}
