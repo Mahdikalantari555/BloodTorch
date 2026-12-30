@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BloodTorch — a tiny CPU tensor runtime with autograd, in Blood</title>
+<meta name="description" content="BloodTorch is a CPU tensor runtime with arena-tape reverse autograd, written entirely in Blood. 643 KB binary, ~1 ms startup, causal attention, fused minGRU, online batch-1 updates.">
+<style>
+  :root{--bg:#14100f;--fg:#f3e9e4;--muted:#b8a49b;--accent:#ff5a3c;--card:#1f1917;--line:#3a2d28}
+  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--fg);font-family:Georgia,'Times New Roman',serif;line-height:1.6}
+  main{max-width:820px;margin:0 auto;padding:48px 24px 80px}
+  .hero{text-align:center} .hero img{width:200px}
+  h1{font-size:3rem;margin:.2em 0} .tag{color:var(--muted);font-size:1.2rem}
+  a{color:var(--accent)} .cta{display:inline-block;margin:20px 8px 0;padding:10px 22px;border:1px solid var(--accent);border-radius:999px;text-decoration:none}
+  .cta.solid{background:var(--accent);color:#fff}
+  table{width:100%;border-collapse:collapse;margin:24px 0;font-size:.98rem}
+  th,td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left}
+  th{color:var(--muted);font-weight:normal}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 24px;margin:24px 0}
+  code{font-family:ui-monospace,Menlo,monospace;background:#00000055;padding:2px 6px;border-radius:6px}
+  pre{background:#00000055;padding:16px;border-radius:10px;overflow:auto}
+  .demo{width:100%;border-radius:14px;border:1px solid var(--line)}
+  footer{color:var(--muted);text-align:center;margin-top:48px;font-size:.92rem}
+</style>
+</head>
+<body>
+<main>
+  <div class="hero">
+    <img src="assets/bloodtorch-mascot.png" alt="BloodTorch mascot: a blood drop holding up a torch flame">
+    <h1>BloodTorch</h1>
+    <p class="tag">A tiny CPU tensor runtime with arena-tape reverse autograd,<br>written entirely in Blood. No Python in build, test, train or bench.</p>
+    <a class="cta solid" href="https://github.com/Mahdikalantari555/BloodTorch">GitHub</a>
+    <a class="cta" href="https://github.com/Mahdikalantari555/BloodTorch#quick-start">Quick start</a>
+  </div>
+
+  <div class="card">
+    <p>Built for the regime where Python framework overhead <em>is</em> the problem: tiny models,
+    batch-1 online updates, recurrent and JEPA-style workloads, agent decode steps. 25 tape ops,
+    causal attention as a composition, fused minGRU and RMSNorm-matvec, SGD + Adam/AdamW with
+    grad clipping, and a 92k-parameter transformer LM example that trains end to end.</p>
+  </div>
+
+  <h2>Honest numbers</h2>
+  <p>Measured against PyTorch CPU on the same shared VM, interleaved rounds, medians.
+  PyTorch/oneDNN still wins raw compute kernels; BloodTorch wins dispatch, startup and size.</p>
+  <table>
+    <tr><th>Metric</th><th>BloodTorch</th><th>PyTorch CPU</th></tr>
+    <tr><td>Tiny graph build + backward</td><td><strong>0.86 µs/graph</strong></td><td>43.6 µs/graph</td></tr>
+    <tr><td>Startup</td><td><strong>~1.2 ms</strong></td><td>~2.1 s import</td></tr>
+    <tr><td>Binary / installed size</td><td><strong>643 KB</strong></td><td>~858 MB</td></tr>
+    <tr><td>RSS</td><td><strong>12.5 MB</strong></td><td>214 MB</td></tr>
+    <tr><td>JEPA MLP train step (7.5M params)</td><td><strong>215 ms/step</strong></td><td>226 ms/step best config</td></tr>
+  </table>
+
+  <h2>Transformer training demo</h2>
+  <img class="demo" src="assets/bloodtorch-transformer-demo.gif" alt="BloodTorch transformer training: loss 4.646 to 0.000387 in 200 steps">
+  <p>92,480 parameters, loss 4.646 → 0.000387 in 200 steps, one 643 KB binary.</p>
+
+  <h2>Try it</h2>
+  <pre>git clone https://github.com/Mahdikalantari555/BloodTorch
+cd BloodTorch
+./scripts/test.sh
+./bloodtorch example-transformer</pre>
+  <p>Requires Blood 0.0.25. CI runs on Linux x86-64, Linux ARM64 and macOS arm64.
+  Hardware reports from other machines are very welcome:
+  <code>./scripts/bench.sh quick</code>.</p>
+
+  <footer>BloodTorch is MIT + NO CLAUDE (MITNC-1.0), source-available.
+  Part of the geospatial-in-Blood family with
+  <a href="https://capillary.bloodpkgs.org">Capillary</a>.</footer>
+</main>
+</body>
+</html>
