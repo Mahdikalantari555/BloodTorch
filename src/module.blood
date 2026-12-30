@@ -68,20 +68,20 @@ pub fn Module.begin_step(mut m: Module) {
 /// Backward from loss + Adam update in place. Grads are zeroed by the
 /// next begin_step, matching PyTorch's zero_grad(set_to_none=False)
 /// rhythm without the dispatcher.
-pub fn Module.step_adam(mut m: Module, loss: u64, lr: f32) {
+pub fn Module.step_adam(mut m: Module, loss: u64, lr: f32)needs { std.tasks.Tasks } {
     m.tape.backward(loss)
     m.opt.update(mut m.tape, m.params, lr)
 }
 
 /// Backward + global-norm clip + AdamW update. Returns pre-clip norm.
-pub fn Module.step_adamw(mut m: Module, loss: u64, lr: f32, wd: f32, max_norm: f32) -> f32 {
+pub fn Module.step_adamw(mut m: Module, loss: u64, lr: f32, wd: f32, max_norm: f32) -> f32 needs { std.tasks.Tasks } {
     m.tape.backward(loss)
     let norm = clip_grad_norm(mut m.tape, m.params, max_norm)
     m.opt.update_wd(mut m.tape, m.params, lr, wd)
     norm
 }
 
-pub fn Module.step_sgd(mut m: Module, loss: u64, lr: f32) {
+pub fn Module.step_sgd(mut m: Module, loss: u64, lr: f32)needs { std.tasks.Tasks } {
     m.tape.backward(loss)
     sgd_step(mut m.tape, m.params, lr)
 }

@@ -679,3 +679,1047 @@ pub fn sigreg_fused(z: [f32], proj: [f32], mut ws: SigregWs, mut dz: Vec<f32>) -
     matmul_fast_assign(ws.dp, proj, batch, dirs, k, mut dz)
     loss
 }
+
+/// Blocked transpose: 32x32 tiles keep both read rows and write columns
+/// cache-resident. The naive transpose strides every write by `rows`
+/// (27 ms at 1536x1536); this is a few ms.
+pub fn transpose_blocked_into(a: [f32], rows: u64, cols: u64, mut out: [f32]) {
+    let tile = 32u64
+    let ii = 0u64
+    while ii < rows {
+        let imax = if ii + tile < rows { ii + tile } else { rows }
+        let jj = 0u64
+        while jj < cols {
+            let jmax = if jj + tile < cols { jj + tile } else { cols }
+            for i in ii..imax {
+                let arow = i * cols
+                for j in jj..jmax { out[j * rows + i] = a[arow + j] }
+            }
+            jj += tile
+        }
+        ii += tile
+    }
+}
+
+/// Register-blocked SIMD GEMM assign: C[m,n] = A[m,k] @ B[k,n].
+/// 4 rows x 32 cols tile, 16 f32x8 accumulators held in registers for
+/// the whole k loop; C is stored once per tile instead of being
+/// loaded/stored on every k step (the ikj form's traffic). Edge strips
+/// (m%4, n%32) fall back to the scalar ikj assign over those strips.
+pub fn matmul_simd_assign(a: [f32], b: [f32], m: u64, k: u64, n: u64, mut c: [f32]) {
+    let m4 = m - m % 4
+    let n32 = n - n % 32
+    let ib = 0u64
+    while ib < m4 {
+        let ibmax = if ib + 64 < m4 { ib + 64 } else { m4 }
+        let j0 = 0u64
+        while j0 < n32 {
+            let i0 = ib
+            while i0 < ibmax {
+            let acc00 = std.simd.f32x8.splat(0.0f32)
+            let acc01 = std.simd.f32x8.splat(0.0f32)
+            let acc02 = std.simd.f32x8.splat(0.0f32)
+            let acc03 = std.simd.f32x8.splat(0.0f32)
+            let acc10 = std.simd.f32x8.splat(0.0f32)
+            let acc11 = std.simd.f32x8.splat(0.0f32)
+            let acc12 = std.simd.f32x8.splat(0.0f32)
+            let acc13 = std.simd.f32x8.splat(0.0f32)
+            let acc20 = std.simd.f32x8.splat(0.0f32)
+            let acc21 = std.simd.f32x8.splat(0.0f32)
+            let acc22 = std.simd.f32x8.splat(0.0f32)
+            let acc23 = std.simd.f32x8.splat(0.0f32)
+            let acc30 = std.simd.f32x8.splat(0.0f32)
+            let acc31 = std.simd.f32x8.splat(0.0f32)
+            let acc32 = std.simd.f32x8.splat(0.0f32)
+            let acc33 = std.simd.f32x8.splat(0.0f32)
+            for p in 0u64..k {
+                let brow = p * n + j0
+                let bv0 = std.simd.f32x8.load_slice(b, brow)
+                let bv1 = std.simd.f32x8.load_slice(b, brow + 8)
+                let bv2 = std.simd.f32x8.load_slice(b, brow + 16)
+                let bv3 = std.simd.f32x8.load_slice(b, brow + 24)
+                let av0 = std.simd.f32x8.splat(a[i0 * k + p])
+                acc00 = std.simd.f32x8.fma(av0, bv0, acc00)
+                acc01 = std.simd.f32x8.fma(av0, bv1, acc01)
+                acc02 = std.simd.f32x8.fma(av0, bv2, acc02)
+                acc03 = std.simd.f32x8.fma(av0, bv3, acc03)
+                let av1 = std.simd.f32x8.splat(a[(i0 + 1) * k + p])
+                acc10 = std.simd.f32x8.fma(av1, bv0, acc10)
+                acc11 = std.simd.f32x8.fma(av1, bv1, acc11)
+                acc12 = std.simd.f32x8.fma(av1, bv2, acc12)
+                acc13 = std.simd.f32x8.fma(av1, bv3, acc13)
+                let av2 = std.simd.f32x8.splat(a[(i0 + 2) * k + p])
+                acc20 = std.simd.f32x8.fma(av2, bv0, acc20)
+                acc21 = std.simd.f32x8.fma(av2, bv1, acc21)
+                acc22 = std.simd.f32x8.fma(av2, bv2, acc22)
+                acc23 = std.simd.f32x8.fma(av2, bv3, acc23)
+                let av3 = std.simd.f32x8.splat(a[(i0 + 3) * k + p])
+                acc30 = std.simd.f32x8.fma(av3, bv0, acc30)
+                acc31 = std.simd.f32x8.fma(av3, bv1, acc31)
+                acc32 = std.simd.f32x8.fma(av3, bv2, acc32)
+                acc33 = std.simd.f32x8.fma(av3, bv3, acc33)
+            }
+            std.simd.f32x8.store_slice(acc00, mut c, i0 * n + j0)
+            std.simd.f32x8.store_slice(acc01, mut c, i0 * n + j0 + 8)
+            std.simd.f32x8.store_slice(acc02, mut c, i0 * n + j0 + 16)
+            std.simd.f32x8.store_slice(acc03, mut c, i0 * n + j0 + 24)
+            std.simd.f32x8.store_slice(acc10, mut c, (i0 + 1) * n + j0)
+            std.simd.f32x8.store_slice(acc11, mut c, (i0 + 1) * n + j0 + 8)
+            std.simd.f32x8.store_slice(acc12, mut c, (i0 + 1) * n + j0 + 16)
+            std.simd.f32x8.store_slice(acc13, mut c, (i0 + 1) * n + j0 + 24)
+            std.simd.f32x8.store_slice(acc20, mut c, (i0 + 2) * n + j0)
+            std.simd.f32x8.store_slice(acc21, mut c, (i0 + 2) * n + j0 + 8)
+            std.simd.f32x8.store_slice(acc22, mut c, (i0 + 2) * n + j0 + 16)
+            std.simd.f32x8.store_slice(acc23, mut c, (i0 + 2) * n + j0 + 24)
+            std.simd.f32x8.store_slice(acc30, mut c, (i0 + 3) * n + j0)
+            std.simd.f32x8.store_slice(acc31, mut c, (i0 + 3) * n + j0 + 8)
+            std.simd.f32x8.store_slice(acc32, mut c, (i0 + 3) * n + j0 + 16)
+            std.simd.f32x8.store_slice(acc33, mut c, (i0 + 3) * n + j0 + 24)
+                i0 += 4
+            }
+            j0 += 32
+        }
+        ib += 64
+    }
+    // Edge strips: right columns for all rows, bottom rows full width.
+    if n32 < n {
+        for i in 0u64..m {
+            for j in n32..n {
+                let acc = 0.0f32
+                for p in 0u64..k { acc += a[i * k + p] * b[p * n + j] }
+                c[i * n + j] = acc
+            }
+        }
+    }
+    if m4 < m {
+        for i in m4..m {
+            for j in 0u64..n32 {
+                let acc = 0.0f32
+                for p in 0u64..k { acc += a[i * k + p] * b[p * n + j] }
+                c[i * n + j] = acc
+            }
+        }
+    }
+}
+
+/// Register-blocked SIMD A^T@B assign: C[m,n] = A[batch,m]^T @ B[batch,n].
+/// Same 4x32 tile; A scalars are strided reads (one per row of tile per
+/// batch step), B rows stream unit-stride. Backward dW shape.
+pub fn matmul_atb_simd_assign(a: [f32], b: [f32], batch: u64, m: u64, n: u64, mut c: [f32]) {
+    let m4 = m - m % 4
+    let n32 = n - n % 32
+    let ib = 0u64
+    while ib < m4 {
+        let ibmax = if ib + 64 < m4 { ib + 64 } else { m4 }
+        let j0 = 0u64
+        while j0 < n32 {
+            let i0 = ib
+            while i0 < ibmax {
+            let acc00 = std.simd.f32x8.splat(0.0f32)
+            let acc01 = std.simd.f32x8.splat(0.0f32)
+            let acc02 = std.simd.f32x8.splat(0.0f32)
+            let acc03 = std.simd.f32x8.splat(0.0f32)
+            let acc10 = std.simd.f32x8.splat(0.0f32)
+            let acc11 = std.simd.f32x8.splat(0.0f32)
+            let acc12 = std.simd.f32x8.splat(0.0f32)
+            let acc13 = std.simd.f32x8.splat(0.0f32)
+            let acc20 = std.simd.f32x8.splat(0.0f32)
+            let acc21 = std.simd.f32x8.splat(0.0f32)
+            let acc22 = std.simd.f32x8.splat(0.0f32)
+            let acc23 = std.simd.f32x8.splat(0.0f32)
+            let acc30 = std.simd.f32x8.splat(0.0f32)
+            let acc31 = std.simd.f32x8.splat(0.0f32)
+            let acc32 = std.simd.f32x8.splat(0.0f32)
+            let acc33 = std.simd.f32x8.splat(0.0f32)
+            for p in 0u64..batch {
+                let brow = p * n + j0
+                let bv0 = std.simd.f32x8.load_slice(b, brow)
+                let bv1 = std.simd.f32x8.load_slice(b, brow + 8)
+                let bv2 = std.simd.f32x8.load_slice(b, brow + 16)
+                let bv3 = std.simd.f32x8.load_slice(b, brow + 24)
+                let arow = p * m + i0
+                let av0 = std.simd.f32x8.splat(a[arow])
+                acc00 = std.simd.f32x8.fma(av0, bv0, acc00)
+                acc01 = std.simd.f32x8.fma(av0, bv1, acc01)
+                acc02 = std.simd.f32x8.fma(av0, bv2, acc02)
+                acc03 = std.simd.f32x8.fma(av0, bv3, acc03)
+                let av1 = std.simd.f32x8.splat(a[arow + 1])
+                acc10 = std.simd.f32x8.fma(av1, bv0, acc10)
+                acc11 = std.simd.f32x8.fma(av1, bv1, acc11)
+                acc12 = std.simd.f32x8.fma(av1, bv2, acc12)
+                acc13 = std.simd.f32x8.fma(av1, bv3, acc13)
+                let av2 = std.simd.f32x8.splat(a[arow + 2])
+                acc20 = std.simd.f32x8.fma(av2, bv0, acc20)
+                acc21 = std.simd.f32x8.fma(av2, bv1, acc21)
+                acc22 = std.simd.f32x8.fma(av2, bv2, acc22)
+                acc23 = std.simd.f32x8.fma(av2, bv3, acc23)
+                let av3 = std.simd.f32x8.splat(a[arow + 3])
+                acc30 = std.simd.f32x8.fma(av3, bv0, acc30)
+                acc31 = std.simd.f32x8.fma(av3, bv1, acc31)
+                acc32 = std.simd.f32x8.fma(av3, bv2, acc32)
+                acc33 = std.simd.f32x8.fma(av3, bv3, acc33)
+            }
+            std.simd.f32x8.store_slice(acc00, mut c, i0 * n + j0)
+            std.simd.f32x8.store_slice(acc01, mut c, i0 * n + j0 + 8)
+            std.simd.f32x8.store_slice(acc02, mut c, i0 * n + j0 + 16)
+            std.simd.f32x8.store_slice(acc03, mut c, i0 * n + j0 + 24)
+            std.simd.f32x8.store_slice(acc10, mut c, (i0 + 1) * n + j0)
+            std.simd.f32x8.store_slice(acc11, mut c, (i0 + 1) * n + j0 + 8)
+            std.simd.f32x8.store_slice(acc12, mut c, (i0 + 1) * n + j0 + 16)
+            std.simd.f32x8.store_slice(acc13, mut c, (i0 + 1) * n + j0 + 24)
+            std.simd.f32x8.store_slice(acc20, mut c, (i0 + 2) * n + j0)
+            std.simd.f32x8.store_slice(acc21, mut c, (i0 + 2) * n + j0 + 8)
+            std.simd.f32x8.store_slice(acc22, mut c, (i0 + 2) * n + j0 + 16)
+            std.simd.f32x8.store_slice(acc23, mut c, (i0 + 2) * n + j0 + 24)
+            std.simd.f32x8.store_slice(acc30, mut c, (i0 + 3) * n + j0)
+            std.simd.f32x8.store_slice(acc31, mut c, (i0 + 3) * n + j0 + 8)
+            std.simd.f32x8.store_slice(acc32, mut c, (i0 + 3) * n + j0 + 16)
+            std.simd.f32x8.store_slice(acc33, mut c, (i0 + 3) * n + j0 + 24)
+                i0 += 4
+            }
+            j0 += 32
+        }
+        ib += 64
+    }
+    if n32 < n {
+        for i in 0u64..m {
+            for j in n32..n {
+                let acc = 0.0f32
+                for p in 0u64..batch { acc += a[p * m + i] * b[p * n + j] }
+                c[i * n + j] = acc
+            }
+        }
+    }
+    if m4 < m {
+        for i in m4..m {
+            for j in 0u64..n32 {
+                let acc = 0.0f32
+                for p in 0u64..batch { acc += a[p * m + i] * b[p * n + j] }
+                c[i * n + j] = acc
+            }
+        }
+    }
+}
+
+/// A^T@B SIMD assign, 4 rows x 16 cols tile (8 accumulators): fewer
+/// registers than the 4x32 tile, for AVX2-width targets where 16
+/// accumulators spill. Edge strips fall back to scalar.
+pub fn matmul_atb_simd16_assign(a: [f32], b: [f32], batch: u64, m: u64, n: u64, mut c: [f32]) {
+    let m4 = m - m % 4
+    let n16 = n - n % 16
+    let ib = 0u64
+    while ib < m4 {
+        let ibmax = if ib + 64 < m4 { ib + 64 } else { m4 }
+        let j0 = 0u64
+        while j0 < n16 {
+            let i0 = ib
+            while i0 < ibmax {
+                let acc00 = std.simd.f32x8.splat(0.0f32)
+                let acc01 = std.simd.f32x8.splat(0.0f32)
+                let acc10 = std.simd.f32x8.splat(0.0f32)
+                let acc11 = std.simd.f32x8.splat(0.0f32)
+                let acc20 = std.simd.f32x8.splat(0.0f32)
+                let acc21 = std.simd.f32x8.splat(0.0f32)
+                let acc30 = std.simd.f32x8.splat(0.0f32)
+                let acc31 = std.simd.f32x8.splat(0.0f32)
+                for p in 0u64..batch {
+                    let brow = p * n + j0
+                    let bv0 = std.simd.f32x8.load_slice(b, brow)
+                    let bv1 = std.simd.f32x8.load_slice(b, brow + 8)
+                    let arow = p * m + i0
+                    let av0 = std.simd.f32x8.splat(a[arow])
+                    acc00 = std.simd.f32x8.fma(av0, bv0, acc00)
+                    acc01 = std.simd.f32x8.fma(av0, bv1, acc01)
+                    let av1 = std.simd.f32x8.splat(a[arow + 1])
+                    acc10 = std.simd.f32x8.fma(av1, bv0, acc10)
+                    acc11 = std.simd.f32x8.fma(av1, bv1, acc11)
+                    let av2 = std.simd.f32x8.splat(a[arow + 2])
+                    acc20 = std.simd.f32x8.fma(av2, bv0, acc20)
+                    acc21 = std.simd.f32x8.fma(av2, bv1, acc21)
+                    let av3 = std.simd.f32x8.splat(a[arow + 3])
+                    acc30 = std.simd.f32x8.fma(av3, bv0, acc30)
+                    acc31 = std.simd.f32x8.fma(av3, bv1, acc31)
+                }
+                std.simd.f32x8.store_slice(acc00, mut c, i0 * n + j0)
+                std.simd.f32x8.store_slice(acc01, mut c, i0 * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc10, mut c, (i0 + 1) * n + j0)
+                std.simd.f32x8.store_slice(acc11, mut c, (i0 + 1) * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc20, mut c, (i0 + 2) * n + j0)
+                std.simd.f32x8.store_slice(acc21, mut c, (i0 + 2) * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc30, mut c, (i0 + 3) * n + j0)
+                std.simd.f32x8.store_slice(acc31, mut c, (i0 + 3) * n + j0 + 8)
+                i0 += 4
+            }
+            j0 += 16
+        }
+        ib += 64
+    }
+    if n16 < n {
+        for i in 0u64..m {
+            for j in n16..n {
+                let acc = 0.0f32
+                for p in 0u64..batch { acc += a[p * m + i] * b[p * n + j] }
+                c[i * n + j] = acc
+            }
+        }
+    }
+    if m4 < m {
+        for i in m4..m {
+            for j in 0u64..n16 {
+                let acc = 0.0f32
+                for p in 0u64..batch { acc += a[p * m + i] * b[p * n + j] }
+                c[i * n + j] = acc
+            }
+        }
+    }
+}
+
+/// Vector exp for f32x8: range reduction by ln2 (magic-number rounding
+/// to nearest integer k), degree-7 polynomial on |r| <= ln2/2, scale
+/// by 2^k constructed from exponent bits. Input clamped to [-18, 18]
+/// (the tanh use case); max error vs libm ~1 ulp in that range.
+pub fn exp8(x: simd<f32, 8>) -> simd<f32, 8> {
+    let xc = std.simd.f32x8.min(std.simd.f32x8.max(x, std.simd.f32x8.splat(-18.0f32)), std.simd.f32x8.splat(18.0f32))
+    let kf = std.simd.f32x8.sub(
+        std.simd.f32x8.add(std.simd.f32x8.mul(xc, std.simd.f32x8.splat(1.4426950408889634f32)), std.simd.f32x8.splat(12582912.0f32)),
+        std.simd.f32x8.splat(12582912.0f32))
+    let r = std.simd.f32x8.sub(xc, std.simd.f32x8.mul(kf, std.simd.f32x8.splat(0.6931471824645996f32)))
+    let r = std.simd.f32x8.sub(r, std.simd.f32x8.mul(kf, std.simd.f32x8.splat(-1.90465429995730e-9f32)))
+    let p = std.simd.f32x8.splat(1.0f32 / 5040.0f32)
+    let p = std.simd.f32x8.fma(p, r, std.simd.f32x8.splat(1.0f32 / 720.0f32))
+    let p = std.simd.f32x8.fma(p, r, std.simd.f32x8.splat(1.0f32 / 120.0f32))
+    let p = std.simd.f32x8.fma(p, r, std.simd.f32x8.splat(1.0f32 / 24.0f32))
+    let p = std.simd.f32x8.fma(p, r, std.simd.f32x8.splat(1.0f32 / 6.0f32))
+    let p = std.simd.f32x8.fma(p, r, std.simd.f32x8.splat(0.5f32))
+    let p = std.simd.f32x8.fma(p, r, std.simd.f32x8.splat(1.0f32))
+    let p = std.simd.f32x8.fma(p, r, std.simd.f32x8.splat(1.0f32))
+    let ka = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(kf))
+    let scale = std.simd.f32x8.from_array([
+        std.f32.from_bits(((ka[0] + 127) * 8388608).to_u32()),
+        std.f32.from_bits(((ka[1] + 127) * 8388608).to_u32()),
+        std.f32.from_bits(((ka[2] + 127) * 8388608).to_u32()),
+        std.f32.from_bits(((ka[3] + 127) * 8388608).to_u32()),
+        std.f32.from_bits(((ka[4] + 127) * 8388608).to_u32()),
+        std.f32.from_bits(((ka[5] + 127) * 8388608).to_u32()),
+        std.f32.from_bits(((ka[6] + 127) * 8388608).to_u32()),
+        std.f32.from_bits(((ka[7] + 127) * 8388608).to_u32()),
+    ])
+    std.simd.f32x8.mul(p, scale)
+}
+
+/// Vector tanh via exp8: tanh(u) = (e^{2u}-1)/(e^{2u}+1).
+pub fn tanh8(u: simd<f32, 8>) -> simd<f32, 8> {
+    let e = exp8(std.simd.f32x8.mul(u, std.simd.f32x8.splat(2.0f32)))
+    let one = std.simd.f32x8.splat(1.0f32)
+    std.simd.f32x8.div(std.simd.f32x8.sub(e, one), std.simd.f32x8.add(e, one))
+}
+
+/// GELU tanh-approximation on a vector, same formula as the scalar path.
+pub fn gelu8(x: simd<f32, 8>) -> simd<f32, 8> {
+    let u = std.simd.f32x8.mul(std.simd.f32x8.splat(0.79788456f32),
+        std.simd.f32x8.fma(std.simd.f32x8.splat(0.044715f32), std.simd.f32x8.mul(x, std.simd.f32x8.mul(x, x)), x))
+    std.simd.f32x8.mul(std.simd.f32x8.splat(0.5f32),
+        std.simd.f32x8.mul(x, std.simd.f32x8.add(std.simd.f32x8.splat(1.0f32), tanh8(u))))
+}
+
+/// Derivative of the GELU tanh approximation on a vector.
+pub fn gelu_deriv8(x: simd<f32, 8>) -> simd<f32, 8> {
+    let u = std.simd.f32x8.mul(std.simd.f32x8.splat(0.79788456f32),
+        std.simd.f32x8.fma(std.simd.f32x8.splat(0.044715f32), std.simd.f32x8.mul(x, std.simd.f32x8.mul(x, x)), x))
+    let th = tanh8(u)
+    let one = std.simd.f32x8.splat(1.0f32)
+    std.simd.f32x8.fma(
+        std.simd.f32x8.mul(std.simd.f32x8.splat(0.5f32 * 0.79788456f32), x),
+        std.simd.f32x8.mul(std.simd.f32x8.sub(one, std.simd.f32x8.mul(th, th)),
+            std.simd.f32x8.fma(std.simd.f32x8.splat(3.0f32 * 0.044715f32), std.simd.f32x8.mul(x, x), one)),
+        std.simd.f32x8.mul(std.simd.f32x8.splat(0.5f32), std.simd.f32x8.add(one, th)))
+}
+
+pub fn matmul_simd_rows(a: [f32], b: [f32], row0: u64, m: u64, k: u64, n: u64, mut c: [f32]) {
+    let m4 = m - m % 4
+    let n32 = n - n % 32
+    let ib = 0u64
+    while ib < m4 {
+        let ibmax = if ib + 64 < m4 { ib + 64 } else { m4 }
+        let j0 = 0u64
+        while j0 < n32 {
+            let i0 = ib
+            while i0 < ibmax {
+            let acc00 = std.simd.f32x8.splat(0.0f32)
+            let acc01 = std.simd.f32x8.splat(0.0f32)
+            let acc02 = std.simd.f32x8.splat(0.0f32)
+            let acc03 = std.simd.f32x8.splat(0.0f32)
+            let acc10 = std.simd.f32x8.splat(0.0f32)
+            let acc11 = std.simd.f32x8.splat(0.0f32)
+            let acc12 = std.simd.f32x8.splat(0.0f32)
+            let acc13 = std.simd.f32x8.splat(0.0f32)
+            let acc20 = std.simd.f32x8.splat(0.0f32)
+            let acc21 = std.simd.f32x8.splat(0.0f32)
+            let acc22 = std.simd.f32x8.splat(0.0f32)
+            let acc23 = std.simd.f32x8.splat(0.0f32)
+            let acc30 = std.simd.f32x8.splat(0.0f32)
+            let acc31 = std.simd.f32x8.splat(0.0f32)
+            let acc32 = std.simd.f32x8.splat(0.0f32)
+            let acc33 = std.simd.f32x8.splat(0.0f32)
+            for p in 0u64..k {
+                let brow = p * n + j0
+                let bv0 = std.simd.f32x8.load_slice(b, brow)
+                let bv1 = std.simd.f32x8.load_slice(b, brow + 8)
+                let bv2 = std.simd.f32x8.load_slice(b, brow + 16)
+                let bv3 = std.simd.f32x8.load_slice(b, brow + 24)
+                let av0 = std.simd.f32x8.splat(a[(row0 + i0) * k + p])
+                acc00 = std.simd.f32x8.fma(av0, bv0, acc00)
+                acc01 = std.simd.f32x8.fma(av0, bv1, acc01)
+                acc02 = std.simd.f32x8.fma(av0, bv2, acc02)
+                acc03 = std.simd.f32x8.fma(av0, bv3, acc03)
+                let av1 = std.simd.f32x8.splat(a[(row0 + i0 + 1) * k + p])
+                acc10 = std.simd.f32x8.fma(av1, bv0, acc10)
+                acc11 = std.simd.f32x8.fma(av1, bv1, acc11)
+                acc12 = std.simd.f32x8.fma(av1, bv2, acc12)
+                acc13 = std.simd.f32x8.fma(av1, bv3, acc13)
+                let av2 = std.simd.f32x8.splat(a[(row0 + i0 + 2) * k + p])
+                acc20 = std.simd.f32x8.fma(av2, bv0, acc20)
+                acc21 = std.simd.f32x8.fma(av2, bv1, acc21)
+                acc22 = std.simd.f32x8.fma(av2, bv2, acc22)
+                acc23 = std.simd.f32x8.fma(av2, bv3, acc23)
+                let av3 = std.simd.f32x8.splat(a[(row0 + i0 + 3) * k + p])
+                acc30 = std.simd.f32x8.fma(av3, bv0, acc30)
+                acc31 = std.simd.f32x8.fma(av3, bv1, acc31)
+                acc32 = std.simd.f32x8.fma(av3, bv2, acc32)
+                acc33 = std.simd.f32x8.fma(av3, bv3, acc33)
+            }
+            std.simd.f32x8.store_slice(acc00, mut c, i0 * n + j0)
+            std.simd.f32x8.store_slice(acc01, mut c, i0 * n + j0 + 8)
+            std.simd.f32x8.store_slice(acc02, mut c, i0 * n + j0 + 16)
+            std.simd.f32x8.store_slice(acc03, mut c, i0 * n + j0 + 24)
+            std.simd.f32x8.store_slice(acc10, mut c, (i0 + 1) * n + j0)
+            std.simd.f32x8.store_slice(acc11, mut c, (i0 + 1) * n + j0 + 8)
+            std.simd.f32x8.store_slice(acc12, mut c, (i0 + 1) * n + j0 + 16)
+            std.simd.f32x8.store_slice(acc13, mut c, (i0 + 1) * n + j0 + 24)
+            std.simd.f32x8.store_slice(acc20, mut c, (i0 + 2) * n + j0)
+            std.simd.f32x8.store_slice(acc21, mut c, (i0 + 2) * n + j0 + 8)
+            std.simd.f32x8.store_slice(acc22, mut c, (i0 + 2) * n + j0 + 16)
+            std.simd.f32x8.store_slice(acc23, mut c, (i0 + 2) * n + j0 + 24)
+            std.simd.f32x8.store_slice(acc30, mut c, (i0 + 3) * n + j0)
+            std.simd.f32x8.store_slice(acc31, mut c, (i0 + 3) * n + j0 + 8)
+            std.simd.f32x8.store_slice(acc32, mut c, (i0 + 3) * n + j0 + 16)
+            std.simd.f32x8.store_slice(acc33, mut c, (i0 + 3) * n + j0 + 24)
+                i0 += 4
+            }
+            j0 += 32
+        }
+        ib += 64
+    }
+    // Edge strips: right columns for all rows, bottom rows full width.
+    if n32 < n {
+        for i in 0u64..m {
+            for j in n32..n {
+                let acc = 0.0f32
+                for p in 0u64..k { acc += a[(row0 + i) * k + p] * b[p * n + j] }
+                c[i * n + j] = acc
+            }
+        }
+    }
+    if m4 < m {
+        for i in m4..m {
+            for j in 0u64..n32 {
+                let acc = 0.0f32
+                for p in 0u64..k { acc += a[(row0 + i) * k + p] * b[p * n + j] }
+                c[i * n + j] = acc
+            }
+        }
+    }
+}
+
+/// Register-blocked SIMD A^T@B assign: C[m,n] = A[batch,m]^T @ B[batch,n].
+/// Same 4x32 tile; A scalars are strided reads (one per row of tile per
+/// batch step), B rows stream unit-stride. Backward dW shape.
+pub fn matmul_atb_simd16_rows(a: [f32], b: [f32], row0: u64, batch: u64, m_total: u64, m: u64, n: u64, mut c: [f32]) {
+    let m4 = m - m % 4
+    let n16 = n - n % 16
+    let ib = 0u64
+    while ib < m4 {
+        let ibmax = if ib + 64 < m4 { ib + 64 } else { m4 }
+        let j0 = 0u64
+        while j0 < n16 {
+            let i0 = ib
+            while i0 < ibmax {
+                let acc00 = std.simd.f32x8.splat(0.0f32)
+                let acc01 = std.simd.f32x8.splat(0.0f32)
+                let acc10 = std.simd.f32x8.splat(0.0f32)
+                let acc11 = std.simd.f32x8.splat(0.0f32)
+                let acc20 = std.simd.f32x8.splat(0.0f32)
+                let acc21 = std.simd.f32x8.splat(0.0f32)
+                let acc30 = std.simd.f32x8.splat(0.0f32)
+                let acc31 = std.simd.f32x8.splat(0.0f32)
+                for p in 0u64..batch {
+                    let brow = p * n + j0
+                    let bv0 = std.simd.f32x8.load_slice(b, brow)
+                    let bv1 = std.simd.f32x8.load_slice(b, brow + 8)
+                    let arow = p * m_total + row0 + i0
+                    let av0 = std.simd.f32x8.splat(a[arow])
+                    acc00 = std.simd.f32x8.fma(av0, bv0, acc00)
+                    acc01 = std.simd.f32x8.fma(av0, bv1, acc01)
+                    let av1 = std.simd.f32x8.splat(a[arow + 1])
+                    acc10 = std.simd.f32x8.fma(av1, bv0, acc10)
+                    acc11 = std.simd.f32x8.fma(av1, bv1, acc11)
+                    let av2 = std.simd.f32x8.splat(a[arow + 2])
+                    acc20 = std.simd.f32x8.fma(av2, bv0, acc20)
+                    acc21 = std.simd.f32x8.fma(av2, bv1, acc21)
+                    let av3 = std.simd.f32x8.splat(a[arow + 3])
+                    acc30 = std.simd.f32x8.fma(av3, bv0, acc30)
+                    acc31 = std.simd.f32x8.fma(av3, bv1, acc31)
+                }
+                std.simd.f32x8.store_slice(acc00, mut c, i0 * n + j0)
+                std.simd.f32x8.store_slice(acc01, mut c, i0 * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc10, mut c, (i0 + 1) * n + j0)
+                std.simd.f32x8.store_slice(acc11, mut c, (i0 + 1) * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc20, mut c, (i0 + 2) * n + j0)
+                std.simd.f32x8.store_slice(acc21, mut c, (i0 + 2) * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc30, mut c, (i0 + 3) * n + j0)
+                std.simd.f32x8.store_slice(acc31, mut c, (i0 + 3) * n + j0 + 8)
+                i0 += 4
+            }
+            j0 += 16
+        }
+        ib += 64
+    }
+    if n16 < n {
+        for i in 0u64..m {
+            for j in n16..n {
+                let acc = 0.0f32
+                for p in 0u64..batch { acc += a[p * m_total + row0 + i] * b[p * n + j] }
+                c[i * n + j] = acc
+            }
+        }
+    }
+    if m4 < m {
+        for i in m4..m {
+            for j in 0u64..n16 {
+                let acc = 0.0f32
+                for p in 0u64..batch { acc += a[p * m_total + row0 + i] * b[p * n + j] }
+                c[i * n + j] = acc
+            }
+        }
+    }
+}
+
+/// Vector exp for f32x8: range reduction by ln2 (magic-number rounding
+/// to nearest integer k), degree-7 polynomial on |r| <= ln2/2, scale
+/// by 2^k constructed from exponent bits. Input clamped to [-18, 18]
+/// (the tanh use case); max error vs libm ~1 ulp in that range.
+/// Parallel SIMD GEMM assign: C row-blocks across Tasks workers.
+/// Falls back to the single-thread kernel when the provided Tasks
+/// layer is width 1 (Deterministic) or the problem is small.
+pub fn matmul_simd_par_assign(a: [f32], b: [f32], m: u64, k: u64, n: u64, mut c: [f32]) needs { std.tasks.Tasks } {
+    let width = std.tasks.Tasks.width()
+    if width <= 1 || m < 16 || m * k * n < 4194304 {
+        matmul_simd_assign(a, b, m, k, n, mut c)
+        return
+    }
+    let chunks = width * 2
+    let rows_per = ((m + chunks - 1) / chunks + 3) / 4 * 4
+    std.tasks.par_for_chunks_mut(mut c, rows_per * n) { chunk_idx, mut chunk =>
+        let i0 = chunk_idx * rows_per
+        let rows_here = chunk.len() / n
+        matmul_simd_rows(a, b, i0, rows_here, k, n, mut chunk)
+    }
+}
+
+/// Parallel A^T@B SIMD assign: C row-blocks across Tasks workers.
+pub fn matmul_atb_simd16_par_assign(a: [f32], b: [f32], batch: u64, m: u64, n: u64, mut c: [f32]) needs { std.tasks.Tasks } {
+    let width = std.tasks.Tasks.width()
+    if width <= 1 || m < 16 || batch * m * n < 4194304 {
+        matmul_atb_simd16_assign(a, b, batch, m, n, mut c)
+        return
+    }
+    let chunks = width * 2
+    let rows_per = ((m + chunks - 1) / chunks + 3) / 4 * 4
+    std.tasks.par_for_chunks_mut(mut c, rows_per * n) { chunk_idx, mut chunk =>
+        let i0 = chunk_idx * rows_per
+        let rows_here = chunk.len() / n
+        matmul_atb_simd16_rows(a, b, i0, batch, m, rows_here, n, mut chunk)
+    }
+}
+
+/// matmul_simd_rows accumulating into C (C += A@B): backward grad
+/// accumulation without a temp buffer + extra pass over the grad.
+pub fn matmul_simd_accum_rows(a: [f32], b: [f32], row0: u64, m: u64, k: u64, n: u64, mut c: [f32]) {
+    let m4 = m - m % 4
+    let n32 = n - n % 32
+    let ib = 0u64
+    while ib < m4 {
+        let ibmax = if ib + 64 < m4 { ib + 64 } else { m4 }
+        let j0 = 0u64
+        while j0 < n32 {
+            let i0 = ib
+            while i0 < ibmax {
+            let acc00 = std.simd.f32x8.load_slice(c, (i0 + 0) * n + j0 + 0)
+            let acc01 = std.simd.f32x8.load_slice(c, (i0 + 0) * n + j0 + 8)
+            let acc02 = std.simd.f32x8.load_slice(c, (i0 + 0) * n + j0 + 16)
+            let acc03 = std.simd.f32x8.load_slice(c, (i0 + 0) * n + j0 + 24)
+            let acc10 = std.simd.f32x8.load_slice(c, (i0 + 1) * n + j0 + 0)
+            let acc11 = std.simd.f32x8.load_slice(c, (i0 + 1) * n + j0 + 8)
+            let acc12 = std.simd.f32x8.load_slice(c, (i0 + 1) * n + j0 + 16)
+            let acc13 = std.simd.f32x8.load_slice(c, (i0 + 1) * n + j0 + 24)
+            let acc20 = std.simd.f32x8.load_slice(c, (i0 + 2) * n + j0 + 0)
+            let acc21 = std.simd.f32x8.load_slice(c, (i0 + 2) * n + j0 + 8)
+            let acc22 = std.simd.f32x8.load_slice(c, (i0 + 2) * n + j0 + 16)
+            let acc23 = std.simd.f32x8.load_slice(c, (i0 + 2) * n + j0 + 24)
+            let acc30 = std.simd.f32x8.load_slice(c, (i0 + 3) * n + j0 + 0)
+            let acc31 = std.simd.f32x8.load_slice(c, (i0 + 3) * n + j0 + 8)
+            let acc32 = std.simd.f32x8.load_slice(c, (i0 + 3) * n + j0 + 16)
+            let acc33 = std.simd.f32x8.load_slice(c, (i0 + 3) * n + j0 + 24)
+            for p in 0u64..k {
+                let brow = p * n + j0
+                let bv0 = std.simd.f32x8.load_slice(b, brow)
+                let bv1 = std.simd.f32x8.load_slice(b, brow + 8)
+                let bv2 = std.simd.f32x8.load_slice(b, brow + 16)
+                let bv3 = std.simd.f32x8.load_slice(b, brow + 24)
+                let av0 = std.simd.f32x8.splat(a[(row0 + i0) * k + p])
+                acc00 = std.simd.f32x8.fma(av0, bv0, acc00)
+                acc01 = std.simd.f32x8.fma(av0, bv1, acc01)
+                acc02 = std.simd.f32x8.fma(av0, bv2, acc02)
+                acc03 = std.simd.f32x8.fma(av0, bv3, acc03)
+                let av1 = std.simd.f32x8.splat(a[(row0 + i0 + 1) * k + p])
+                acc10 = std.simd.f32x8.fma(av1, bv0, acc10)
+                acc11 = std.simd.f32x8.fma(av1, bv1, acc11)
+                acc12 = std.simd.f32x8.fma(av1, bv2, acc12)
+                acc13 = std.simd.f32x8.fma(av1, bv3, acc13)
+                let av2 = std.simd.f32x8.splat(a[(row0 + i0 + 2) * k + p])
+                acc20 = std.simd.f32x8.fma(av2, bv0, acc20)
+                acc21 = std.simd.f32x8.fma(av2, bv1, acc21)
+                acc22 = std.simd.f32x8.fma(av2, bv2, acc22)
+                acc23 = std.simd.f32x8.fma(av2, bv3, acc23)
+                let av3 = std.simd.f32x8.splat(a[(row0 + i0 + 3) * k + p])
+                acc30 = std.simd.f32x8.fma(av3, bv0, acc30)
+                acc31 = std.simd.f32x8.fma(av3, bv1, acc31)
+                acc32 = std.simd.f32x8.fma(av3, bv2, acc32)
+                acc33 = std.simd.f32x8.fma(av3, bv3, acc33)
+            }
+            std.simd.f32x8.store_slice(acc00, mut c, i0 * n + j0)
+            std.simd.f32x8.store_slice(acc01, mut c, i0 * n + j0 + 8)
+            std.simd.f32x8.store_slice(acc02, mut c, i0 * n + j0 + 16)
+            std.simd.f32x8.store_slice(acc03, mut c, i0 * n + j0 + 24)
+            std.simd.f32x8.store_slice(acc10, mut c, (i0 + 1) * n + j0)
+            std.simd.f32x8.store_slice(acc11, mut c, (i0 + 1) * n + j0 + 8)
+            std.simd.f32x8.store_slice(acc12, mut c, (i0 + 1) * n + j0 + 16)
+            std.simd.f32x8.store_slice(acc13, mut c, (i0 + 1) * n + j0 + 24)
+            std.simd.f32x8.store_slice(acc20, mut c, (i0 + 2) * n + j0)
+            std.simd.f32x8.store_slice(acc21, mut c, (i0 + 2) * n + j0 + 8)
+            std.simd.f32x8.store_slice(acc22, mut c, (i0 + 2) * n + j0 + 16)
+            std.simd.f32x8.store_slice(acc23, mut c, (i0 + 2) * n + j0 + 24)
+            std.simd.f32x8.store_slice(acc30, mut c, (i0 + 3) * n + j0)
+            std.simd.f32x8.store_slice(acc31, mut c, (i0 + 3) * n + j0 + 8)
+            std.simd.f32x8.store_slice(acc32, mut c, (i0 + 3) * n + j0 + 16)
+            std.simd.f32x8.store_slice(acc33, mut c, (i0 + 3) * n + j0 + 24)
+                i0 += 4
+            }
+            j0 += 32
+        }
+        ib += 64
+    }
+    // Edge strips: right columns for all rows, bottom rows full width.
+    if n32 < n {
+        for i in 0u64..m {
+            for j in n32..n {
+                let acc = 0.0f32
+                for p in 0u64..k { acc += a[(row0 + i) * k + p] * b[p * n + j] }
+                c[i * n + j] += acc
+            }
+        }
+    }
+    if m4 < m {
+        for i in m4..m {
+            for j in 0u64..n32 {
+                let acc = 0.0f32
+                for p in 0u64..k { acc += a[(row0 + i) * k + p] * b[p * n + j] }
+                c[i * n + j] += acc
+            }
+        }
+    }
+}
+
+/// Register-blocked SIMD A^T@B assign: C[m,n] = A[batch,m]^T @ B[batch,n].
+/// Same 4x32 tile; A scalars are strided reads (one per row of tile per
+/// batch step), B rows stream unit-stride. Backward dW shape.
+/// Parallel accumulating SIMD GEMM: C += A[m,k] @ B[k,n].
+pub fn matmul_simd_par_accum(a: [f32], b: [f32], m: u64, k: u64, n: u64, mut c: [f32]) needs { std.tasks.Tasks } {
+    let width = std.tasks.Tasks.width()
+    if width <= 1 || m < 16 || m * k * n < 4194304 {
+        matmul_simd_accum_rows(a, b, 0, m, k, n, mut c)
+        return
+    }
+    let chunks = width * 2
+    let rows_per = ((m + chunks - 1) / chunks + 3) / 4 * 4
+    std.tasks.par_for_chunks_mut(mut c, rows_per * n) { chunk_idx, mut chunk =>
+        let i0 = chunk_idx * rows_per
+        let rows_here = chunk.len() / n
+        matmul_simd_accum_rows(a, b, i0, rows_here, k, n, mut chunk)
+    }
+}
+
+/// Pack B[k,n] into 32-column panels: packed[(j0/32)*k*32 + p*32 + j].
+/// The GEMM inner loop then streams B sequentially instead of striding
+/// by n between k steps.
+pub fn pack_b_panels(b: [f32], k: u64, n: u64, mut packed: [f32]) {
+    let n32 = n - n % 32
+    let j0 = 0u64
+    while j0 < n32 {
+        let dst = (j0 / 32) * k * 32
+        for p in 0u64..k {
+            for j in 0u64..32 { packed[dst + p * 32 + j] = b[p * n + j0 + j] }
+        }
+        j0 += 32
+    }
+}
+
+/// SIMD GEMM assign with B pre-packed by pack_b_panels (n % 32 == 0
+/// for the packed region; edge columns use the scalar strip).
+pub fn matmul_simd_packedb_assign(a: [f32], packed: [f32], b: [f32], m: u64, k: u64, n: u64, mut c: [f32]) {
+    let m4 = m - m % 4
+    let n32 = n - n % 32
+    let ib = 0u64
+    while ib < m4 {
+        let ibmax = if ib + 64 < m4 { ib + 64 } else { m4 }
+        let j0 = 0u64
+        while j0 < n32 {
+            let panel = (j0 / 32) * k * 32
+            let i0 = ib
+            while i0 < ibmax {
+                let acc00 = std.simd.f32x8.splat(0.0f32)
+                let acc01 = std.simd.f32x8.splat(0.0f32)
+                let acc02 = std.simd.f32x8.splat(0.0f32)
+                let acc03 = std.simd.f32x8.splat(0.0f32)
+                let acc10 = std.simd.f32x8.splat(0.0f32)
+                let acc11 = std.simd.f32x8.splat(0.0f32)
+                let acc12 = std.simd.f32x8.splat(0.0f32)
+                let acc13 = std.simd.f32x8.splat(0.0f32)
+                let acc20 = std.simd.f32x8.splat(0.0f32)
+                let acc21 = std.simd.f32x8.splat(0.0f32)
+                let acc22 = std.simd.f32x8.splat(0.0f32)
+                let acc23 = std.simd.f32x8.splat(0.0f32)
+                let acc30 = std.simd.f32x8.splat(0.0f32)
+                let acc31 = std.simd.f32x8.splat(0.0f32)
+                let acc32 = std.simd.f32x8.splat(0.0f32)
+                let acc33 = std.simd.f32x8.splat(0.0f32)
+                for p in 0u64..k {
+                    let brow = panel + p * 32
+                    let bv0 = std.simd.f32x8.load_slice(packed, brow)
+                    let bv1 = std.simd.f32x8.load_slice(packed, brow + 8)
+                    let bv2 = std.simd.f32x8.load_slice(packed, brow + 16)
+                    let bv3 = std.simd.f32x8.load_slice(packed, brow + 24)
+                    let av0 = std.simd.f32x8.splat(a[i0 * k + p])
+                    acc00 = std.simd.f32x8.fma(av0, bv0, acc00)
+                    acc01 = std.simd.f32x8.fma(av0, bv1, acc01)
+                    acc02 = std.simd.f32x8.fma(av0, bv2, acc02)
+                    acc03 = std.simd.f32x8.fma(av0, bv3, acc03)
+                    let av1 = std.simd.f32x8.splat(a[(i0 + 1) * k + p])
+                    acc10 = std.simd.f32x8.fma(av1, bv0, acc10)
+                    acc11 = std.simd.f32x8.fma(av1, bv1, acc11)
+                    acc12 = std.simd.f32x8.fma(av1, bv2, acc12)
+                    acc13 = std.simd.f32x8.fma(av1, bv3, acc13)
+                    let av2 = std.simd.f32x8.splat(a[(i0 + 2) * k + p])
+                    acc20 = std.simd.f32x8.fma(av2, bv0, acc20)
+                    acc21 = std.simd.f32x8.fma(av2, bv1, acc21)
+                    acc22 = std.simd.f32x8.fma(av2, bv2, acc22)
+                    acc23 = std.simd.f32x8.fma(av2, bv3, acc23)
+                    let av3 = std.simd.f32x8.splat(a[(i0 + 3) * k + p])
+                    acc30 = std.simd.f32x8.fma(av3, bv0, acc30)
+                    acc31 = std.simd.f32x8.fma(av3, bv1, acc31)
+                    acc32 = std.simd.f32x8.fma(av3, bv2, acc32)
+                    acc33 = std.simd.f32x8.fma(av3, bv3, acc33)
+                }
+                std.simd.f32x8.store_slice(acc00, mut c, i0 * n + j0)
+                std.simd.f32x8.store_slice(acc01, mut c, i0 * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc02, mut c, i0 * n + j0 + 16)
+                std.simd.f32x8.store_slice(acc03, mut c, i0 * n + j0 + 24)
+                std.simd.f32x8.store_slice(acc10, mut c, (i0 + 1) * n + j0)
+                std.simd.f32x8.store_slice(acc11, mut c, (i0 + 1) * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc12, mut c, (i0 + 1) * n + j0 + 16)
+                std.simd.f32x8.store_slice(acc13, mut c, (i0 + 1) * n + j0 + 24)
+                std.simd.f32x8.store_slice(acc20, mut c, (i0 + 2) * n + j0)
+                std.simd.f32x8.store_slice(acc21, mut c, (i0 + 2) * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc22, mut c, (i0 + 2) * n + j0 + 16)
+                std.simd.f32x8.store_slice(acc23, mut c, (i0 + 2) * n + j0 + 24)
+                std.simd.f32x8.store_slice(acc30, mut c, (i0 + 3) * n + j0)
+                std.simd.f32x8.store_slice(acc31, mut c, (i0 + 3) * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc32, mut c, (i0 + 3) * n + j0 + 16)
+                std.simd.f32x8.store_slice(acc33, mut c, (i0 + 3) * n + j0 + 24)
+                i0 += 4
+            }
+            j0 += 32
+        }
+        ib += 64
+    }
+    if n32 < n {
+        for i in 0u64..m {
+            for j in n32..n {
+                let acc = 0.0f32
+                for p in 0u64..k { acc += a[i * k + p] * b[p * n + j] }
+                c[i * n + j] = acc
+            }
+        }
+    }
+    if m4 < m {
+        for i in m4..m {
+            for j in 0u64..n32 {
+                let acc = 0.0f32
+                for p in 0u64..k { acc += a[i * k + p] * b[p * n + j] }
+                c[i * n + j] = acc
+            }
+        }
+    }
+}
+
+pub fn matmul_simd_packedb_rows(a: [f32], packed: [f32], b: [f32], row0: u64, m: u64, k: u64, n: u64, mut c: [f32]) {
+    let m4 = m - m % 4
+    let n32 = n - n % 32
+    let ib = 0u64
+    while ib < m4 {
+        let ibmax = if ib + 64 < m4 { ib + 64 } else { m4 }
+        let j0 = 0u64
+        while j0 < n32 {
+            let panel = (j0 / 32) * k * 32
+            let i0 = ib
+            while i0 < ibmax {
+                let acc00 = std.simd.f32x8.splat(0.0f32)
+                let acc01 = std.simd.f32x8.splat(0.0f32)
+                let acc02 = std.simd.f32x8.splat(0.0f32)
+                let acc03 = std.simd.f32x8.splat(0.0f32)
+                let acc10 = std.simd.f32x8.splat(0.0f32)
+                let acc11 = std.simd.f32x8.splat(0.0f32)
+                let acc12 = std.simd.f32x8.splat(0.0f32)
+                let acc13 = std.simd.f32x8.splat(0.0f32)
+                let acc20 = std.simd.f32x8.splat(0.0f32)
+                let acc21 = std.simd.f32x8.splat(0.0f32)
+                let acc22 = std.simd.f32x8.splat(0.0f32)
+                let acc23 = std.simd.f32x8.splat(0.0f32)
+                let acc30 = std.simd.f32x8.splat(0.0f32)
+                let acc31 = std.simd.f32x8.splat(0.0f32)
+                let acc32 = std.simd.f32x8.splat(0.0f32)
+                let acc33 = std.simd.f32x8.splat(0.0f32)
+                for p in 0u64..k {
+                    let brow = panel + p * 32
+                    let bv0 = std.simd.f32x8.load_slice(packed, brow)
+                    let bv1 = std.simd.f32x8.load_slice(packed, brow + 8)
+                    let bv2 = std.simd.f32x8.load_slice(packed, brow + 16)
+                    let bv3 = std.simd.f32x8.load_slice(packed, brow + 24)
+                    let av0 = std.simd.f32x8.splat(a[(row0 + i0) * k + p])
+                    acc00 = std.simd.f32x8.fma(av0, bv0, acc00)
+                    acc01 = std.simd.f32x8.fma(av0, bv1, acc01)
+                    acc02 = std.simd.f32x8.fma(av0, bv2, acc02)
+                    acc03 = std.simd.f32x8.fma(av0, bv3, acc03)
+                    let av1 = std.simd.f32x8.splat(a[(row0 + i0 + 1) * k + p])
+                    acc10 = std.simd.f32x8.fma(av1, bv0, acc10)
+                    acc11 = std.simd.f32x8.fma(av1, bv1, acc11)
+                    acc12 = std.simd.f32x8.fma(av1, bv2, acc12)
+                    acc13 = std.simd.f32x8.fma(av1, bv3, acc13)
+                    let av2 = std.simd.f32x8.splat(a[(row0 + i0 + 2) * k + p])
+                    acc20 = std.simd.f32x8.fma(av2, bv0, acc20)
+                    acc21 = std.simd.f32x8.fma(av2, bv1, acc21)
+                    acc22 = std.simd.f32x8.fma(av2, bv2, acc22)
+                    acc23 = std.simd.f32x8.fma(av2, bv3, acc23)
+                    let av3 = std.simd.f32x8.splat(a[(row0 + i0 + 3) * k + p])
+                    acc30 = std.simd.f32x8.fma(av3, bv0, acc30)
+                    acc31 = std.simd.f32x8.fma(av3, bv1, acc31)
+                    acc32 = std.simd.f32x8.fma(av3, bv2, acc32)
+                    acc33 = std.simd.f32x8.fma(av3, bv3, acc33)
+                }
+                std.simd.f32x8.store_slice(acc00, mut c, i0 * n + j0)
+                std.simd.f32x8.store_slice(acc01, mut c, i0 * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc02, mut c, i0 * n + j0 + 16)
+                std.simd.f32x8.store_slice(acc03, mut c, i0 * n + j0 + 24)
+                std.simd.f32x8.store_slice(acc10, mut c, (i0 + 1) * n + j0)
+                std.simd.f32x8.store_slice(acc11, mut c, (i0 + 1) * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc12, mut c, (i0 + 1) * n + j0 + 16)
+                std.simd.f32x8.store_slice(acc13, mut c, (i0 + 1) * n + j0 + 24)
+                std.simd.f32x8.store_slice(acc20, mut c, (i0 + 2) * n + j0)
+                std.simd.f32x8.store_slice(acc21, mut c, (i0 + 2) * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc22, mut c, (i0 + 2) * n + j0 + 16)
+                std.simd.f32x8.store_slice(acc23, mut c, (i0 + 2) * n + j0 + 24)
+                std.simd.f32x8.store_slice(acc30, mut c, (i0 + 3) * n + j0)
+                std.simd.f32x8.store_slice(acc31, mut c, (i0 + 3) * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc32, mut c, (i0 + 3) * n + j0 + 16)
+                std.simd.f32x8.store_slice(acc33, mut c, (i0 + 3) * n + j0 + 24)
+                i0 += 4
+            }
+            j0 += 32
+        }
+        ib += 64
+    }
+    if n32 < n {
+        for i in 0u64..m {
+            for j in n32..n {
+                let acc = 0.0f32
+                for p in 0u64..k { acc += a[(row0 + i) * k + p] * b[p * n + j] }
+                c[i * n + j] = acc
+            }
+        }
+    }
+    if m4 < m {
+        for i in m4..m {
+            for j in 0u64..n32 {
+                let acc = 0.0f32
+                for p in 0u64..k { acc += a[(row0 + i) * k + p] * b[p * n + j] }
+                c[i * n + j] = acc
+            }
+        }
+    }
+}
+
+pub fn matmul_simd_packedb_accum_rows(a: [f32], packed: [f32], b: [f32], row0: u64, m: u64, k: u64, n: u64, mut c: [f32]) {
+    let m4 = m - m % 4
+    let n32 = n - n % 32
+    let ib = 0u64
+    while ib < m4 {
+        let ibmax = if ib + 64 < m4 { ib + 64 } else { m4 }
+        let j0 = 0u64
+        while j0 < n32 {
+            let panel = (j0 / 32) * k * 32
+            let i0 = ib
+            while i0 < ibmax {
+                let acc00 = std.simd.f32x8.load_slice(c, (i0 + 0) * n + j0 + 0)
+                let acc01 = std.simd.f32x8.load_slice(c, (i0 + 0) * n + j0 + 8)
+                let acc02 = std.simd.f32x8.load_slice(c, (i0 + 0) * n + j0 + 16)
+                let acc03 = std.simd.f32x8.load_slice(c, (i0 + 0) * n + j0 + 24)
+                let acc10 = std.simd.f32x8.load_slice(c, (i0 + 1) * n + j0 + 0)
+                let acc11 = std.simd.f32x8.load_slice(c, (i0 + 1) * n + j0 + 8)
+                let acc12 = std.simd.f32x8.load_slice(c, (i0 + 1) * n + j0 + 16)
+                let acc13 = std.simd.f32x8.load_slice(c, (i0 + 1) * n + j0 + 24)
+                let acc20 = std.simd.f32x8.load_slice(c, (i0 + 2) * n + j0 + 0)
+                let acc21 = std.simd.f32x8.load_slice(c, (i0 + 2) * n + j0 + 8)
+                let acc22 = std.simd.f32x8.load_slice(c, (i0 + 2) * n + j0 + 16)
+                let acc23 = std.simd.f32x8.load_slice(c, (i0 + 2) * n + j0 + 24)
+                let acc30 = std.simd.f32x8.load_slice(c, (i0 + 3) * n + j0 + 0)
+                let acc31 = std.simd.f32x8.load_slice(c, (i0 + 3) * n + j0 + 8)
+                let acc32 = std.simd.f32x8.load_slice(c, (i0 + 3) * n + j0 + 16)
+                let acc33 = std.simd.f32x8.load_slice(c, (i0 + 3) * n + j0 + 24)
+                for p in 0u64..k {
+                    let brow = panel + p * 32
+                    let bv0 = std.simd.f32x8.load_slice(packed, brow)
+                    let bv1 = std.simd.f32x8.load_slice(packed, brow + 8)
+                    let bv2 = std.simd.f32x8.load_slice(packed, brow + 16)
+                    let bv3 = std.simd.f32x8.load_slice(packed, brow + 24)
+                    let av0 = std.simd.f32x8.splat(a[(row0 + i0) * k + p])
+                    acc00 = std.simd.f32x8.fma(av0, bv0, acc00)
+                    acc01 = std.simd.f32x8.fma(av0, bv1, acc01)
+                    acc02 = std.simd.f32x8.fma(av0, bv2, acc02)
+                    acc03 = std.simd.f32x8.fma(av0, bv3, acc03)
+                    let av1 = std.simd.f32x8.splat(a[(row0 + i0 + 1) * k + p])
+                    acc10 = std.simd.f32x8.fma(av1, bv0, acc10)
+                    acc11 = std.simd.f32x8.fma(av1, bv1, acc11)
+                    acc12 = std.simd.f32x8.fma(av1, bv2, acc12)
+                    acc13 = std.simd.f32x8.fma(av1, bv3, acc13)
+                    let av2 = std.simd.f32x8.splat(a[(row0 + i0 + 2) * k + p])
+                    acc20 = std.simd.f32x8.fma(av2, bv0, acc20)
+                    acc21 = std.simd.f32x8.fma(av2, bv1, acc21)
+                    acc22 = std.simd.f32x8.fma(av2, bv2, acc22)
+                    acc23 = std.simd.f32x8.fma(av2, bv3, acc23)
+                    let av3 = std.simd.f32x8.splat(a[(row0 + i0 + 3) * k + p])
+                    acc30 = std.simd.f32x8.fma(av3, bv0, acc30)
+                    acc31 = std.simd.f32x8.fma(av3, bv1, acc31)
+                    acc32 = std.simd.f32x8.fma(av3, bv2, acc32)
+                    acc33 = std.simd.f32x8.fma(av3, bv3, acc33)
+                }
+                std.simd.f32x8.store_slice(acc00, mut c, i0 * n + j0)
+                std.simd.f32x8.store_slice(acc01, mut c, i0 * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc02, mut c, i0 * n + j0 + 16)
+                std.simd.f32x8.store_slice(acc03, mut c, i0 * n + j0 + 24)
+                std.simd.f32x8.store_slice(acc10, mut c, (i0 + 1) * n + j0)
+                std.simd.f32x8.store_slice(acc11, mut c, (i0 + 1) * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc12, mut c, (i0 + 1) * n + j0 + 16)
+                std.simd.f32x8.store_slice(acc13, mut c, (i0 + 1) * n + j0 + 24)
+                std.simd.f32x8.store_slice(acc20, mut c, (i0 + 2) * n + j0)
+                std.simd.f32x8.store_slice(acc21, mut c, (i0 + 2) * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc22, mut c, (i0 + 2) * n + j0 + 16)
+                std.simd.f32x8.store_slice(acc23, mut c, (i0 + 2) * n + j0 + 24)
+                std.simd.f32x8.store_slice(acc30, mut c, (i0 + 3) * n + j0)
+                std.simd.f32x8.store_slice(acc31, mut c, (i0 + 3) * n + j0 + 8)
+                std.simd.f32x8.store_slice(acc32, mut c, (i0 + 3) * n + j0 + 16)
+                std.simd.f32x8.store_slice(acc33, mut c, (i0 + 3) * n + j0 + 24)
+                i0 += 4
+            }
+            j0 += 32
+        }
+        ib += 64
+    }
+    if n32 < n {
+        for i in 0u64..m {
+            for j in n32..n {
+                let acc = 0.0f32
+                for p in 0u64..k { acc += a[(row0 + i) * k + p] * b[p * n + j] }
+                c[i * n + j] += acc
+            }
+        }
+    }
+    if m4 < m {
+        for i in m4..m {
+            for j in 0u64..n32 {
+                let acc = 0.0f32
+                for p in 0u64..k { acc += a[(row0 + i) * k + p] * b[p * n + j] }
+                c[i * n + j] += acc
+            }
+        }
+    }
+}
+
+/// Parallel pack of B into 32-column panels (one chunk per panel).
+pub fn pack_b_panels_par(b: [f32], k: u64, n: u64, mut packed: [f32]) needs { std.tasks.Tasks } {
+    let n32 = n - n % 32
+    if std.tasks.Tasks.width() <= 1 || n32 < 64 {
+        pack_b_panels(b, k, n, mut packed)
+        return
+    }
+    std.tasks.par_for_chunks_mut(mut packed, k * 32) { chunk_idx, mut chunk =>
+        let j0 = chunk_idx * 32
+        if j0 < n32 {
+            for p in 0u64..k {
+                for j in 0u64..32 { chunk[p * 32 + j] = b[p * n + j0 + j] }
+            }
+        }
+    }
+}
+
+/// Parallel SIMD GEMM assign with packed B. `packed` is caller scratch
+/// of at least k*n elements (pooled by the tape; no allocation here).
+pub fn matmul_simd_par_packed_assign(a: [f32], b: [f32], m: u64, k: u64, n: u64, mut packed: [f32], mut c: [f32]) needs { std.tasks.Tasks } {
+    if n < 32 || m * k * n < 4194304 {
+        matmul_simd_par_assign(a, b, m, k, n, mut c)
+        return
+    }
+    pack_b_panels_par(b, k, n, mut packed)
+    let width = std.tasks.Tasks.width()
+    if width <= 1 || m < 16 {
+        matmul_simd_packedb_assign(a, packed, b, m, k, n, mut c)
+        return
+    }
+    let chunks = width * 2
+    let rows_per = ((m + chunks - 1) / chunks + 3) / 4 * 4
+    std.tasks.par_for_chunks_mut(mut c, rows_per * n) { chunk_idx, mut chunk =>
+        let i0 = chunk_idx * rows_per
+        let rows_here = chunk.len() / n
+        matmul_simd_packedb_rows(a, packed, b, i0, rows_here, k, n, mut chunk)
+    }
+}
+
+/// Parallel accumulating SIMD GEMM with packed B: C += A @ B.
+pub fn matmul_simd_par_packed_accum(a: [f32], b: [f32], m: u64, k: u64, n: u64, mut packed: [f32], mut c: [f32]) needs { std.tasks.Tasks } {
+    if n < 32 || m * k * n < 4194304 {
+        matmul_simd_par_accum(a, b, m, k, n, mut c)
+        return
+    }
+    pack_b_panels_par(b, k, n, mut packed)
+    let width = std.tasks.Tasks.width()
+    if width <= 1 || m < 16 {
+        matmul_simd_packedb_accum_rows(a, packed, b, 0, m, k, n, mut c)
+        return
+    }
+    let chunks = width * 2
+    let rows_per = ((m + chunks - 1) / chunks + 3) / 4 * 4
+    std.tasks.par_for_chunks_mut(mut c, rows_per * n) { chunk_idx, mut chunk =>
+        let i0 = chunk_idx * rows_per
+        let rows_here = chunk.len() / n
+        matmul_simd_packedb_accum_rows(a, packed, b, i0, rows_here, k, n, mut chunk)
+    }
+}

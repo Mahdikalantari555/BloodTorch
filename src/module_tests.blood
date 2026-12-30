@@ -6,6 +6,7 @@ priv fn close(a: f32, b: f32, tol: f32) -> bool {
 }
 
 test "persistent module trains without param cloning" {
+    provide { std.tasks.PoolTasks } {
     let rng = std.rand.seeded(7)
     let batch = 16u64
     let din = 8u64
@@ -43,10 +44,11 @@ test "persistent module trains without param cloning" {
     assert moved > 0.01f32
     assert m.opt.step == 60
     assert m.param_count() == din * hid + hid + hid * dout + dout
+    }
 }
 
 /// Fused minGRU vs unfused tape composition: same loss and grads.
-priv fn mingru_unfused_loss(move x: Vec<f32>, move h: Vec<f32>, move wz: Vec<f32>, move wh: Vec<f32>, batch: u64, d: u64, backward: bool) -> (f32, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+priv fn mingru_unfused_loss(move x: Vec<f32>, move h: Vec<f32>, move wz: Vec<f32>, move wh: Vec<f32>, batch: u64, d: u64, backward: bool) -> (f32, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) needs { std.tasks.Tasks } {
     let t = Tape.new()
     let xid = t.tensor(x, [batch, d], true)
     let hid = t.tensor(h, [batch, d], true)
@@ -62,7 +64,7 @@ priv fn mingru_unfused_loss(move x: Vec<f32>, move h: Vec<f32>, move wz: Vec<f32
     (t.tensors[loss].data[0], t.tensors[xid].grad.clone(), t.tensors[hid].grad.clone(), t.tensors[wzid].grad.clone(), t.tensors[whid].grad.clone())
 }
 
-priv fn mingru_fused_loss(move x: Vec<f32>, move h: Vec<f32>, move wz: Vec<f32>, move wh: Vec<f32>, batch: u64, d: u64, backward: bool) -> (f32, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+priv fn mingru_fused_loss(move x: Vec<f32>, move h: Vec<f32>, move wz: Vec<f32>, move wh: Vec<f32>, batch: u64, d: u64, backward: bool) -> (f32, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) needs { std.tasks.Tasks } {
     let t = Tape.new()
     let xid = t.tensor(x, [batch, d], true)
     let hid = t.tensor(h, [batch, d], true)
@@ -76,6 +78,7 @@ priv fn mingru_fused_loss(move x: Vec<f32>, move h: Vec<f32>, move wz: Vec<f32>,
 }
 
 test "fused mingru matches unfused grads" {
+    provide { std.tasks.PoolTasks } {
     let rng = std.rand.seeded(13)
     let batch = 4u64
     let d = 8u64
@@ -109,9 +112,11 @@ test "fused mingru matches unfused grads" {
         let (lm, _a2, _b2, _c2, _e2) = mingru_fused_loss(x.clone(), h.clone(), wm, wh.clone(), batch, d, false)
         assert close((lp - lm) / (2.0f32 * eps), gwzf[i], 0.01f32)
     }
+    }
 }
 
 test "fused rmsnorm_matvec matches unfused grads" {
+    provide { std.tasks.PoolTasks } {
     let rng = std.rand.seeded(17)
     let rows = 6u64
     let d = 8u64
@@ -145,9 +150,11 @@ test "fused rmsnorm_matvec matches unfused grads" {
         assert close(tf.tensors[xf].grad[i], tu.tensors[xu].grad[i], 1.0e-4f32)
         assert close(tf.tensors[gf].grad[i], tu.tensors[gu].grad[i], 1.0e-4f32)
     }
+    }
 }
 
 test "fused sigreg matches reference loss and grad" {
+    provide { std.tasks.PoolTasks } {
     let rng = std.rand.seeded(19)
     let batch = 32u64
     let k = 32u64
@@ -173,9 +180,11 @@ test "fused sigreg matches reference loss and grad" {
     let loss2 = sigreg_fused(z, proj, mut ws, mut dz2)
     assert close(loss2, loss_fused, 1.0e-6f32)
     for i in 0u64..batch * k { assert close(dz2[i], dz_fused[i], 1.0e-6f32) }
+    }
 }
 
 test "checkpoint round-trip and corruption rejection" {
+    provide { std.tasks.PoolTasks } {
     let m = Module.new()
     let w = m.randn_param([4u64, 3u64], 0.5f32, 23)
     let b = m.param([0.1f32, -0.2f32, 0.3f32], [3u64])
@@ -203,4 +212,5 @@ test "checkpoint round-trip and corruption rejection" {
     let _b2 = m2.param(zeros(3), [3u64])
     m2.finalize()
     assert !m2.load_checkpoint(bytes)
+    }
 }
